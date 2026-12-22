@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 
 import numpy as np
@@ -48,7 +49,8 @@ def test_config_roundtrip_and_permissions(app_data, monkeypatch):
     state.update_webhook("https://example.invalid/hook/abc")
     cfg = state.load_config()
     assert cfg["webhook"] == "https://example.invalid/hook/abc"
-    assert (paths.config_path().stat().st_mode & 0o777) == 0o600
+    if os.name != "nt":
+        assert (paths.config_path().stat().st_mode & 0o777) == 0o600
 
     state.save_config({"webhook": "", "auto_push": False})
     cfg = state.load_config()
