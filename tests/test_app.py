@@ -103,7 +103,7 @@ def test_run_records_and_detail(app_data, monkeypatch):
     assert state.kv_get("k") == "v"
 
 
-def test_strategy_labels_and_xueqiu_url():
+def test_strategy_labels_and_xueqiu_url(app_data):
     for key in runner.STRATEGY_ORDER:
         assert runner.label_of(key)
         meta = [m for m in runner.strategies_meta() if m["key"] == key][0]

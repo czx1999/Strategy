@@ -270,6 +270,26 @@ CATALOG: list[dict[str, Any]] = [
         ],
         "hint": "昨日短均线 ≤ 长均线，今日短均线 > 长均线",
     },
+    {
+        "type": "rps",
+        "label": "{period}日RPS排名",
+        "group": "相对强弱",
+        "unit": "分位",
+        "kind": "numeric",
+        "params": [{"key": "period", "label": "天数", "default": 120, "min": 20, "max": 250}],
+        "default_op": ">=",
+        "default_value": 90,
+        "hint": "全市场 N 日涨幅排名分位（0~100），90 表示强于全市场 90% 的股票；按最新交易日横截面计算",
+    },
+    {
+        "type": "private_placement",
+        "label": "近期有定增公告",
+        "group": "事件",
+        "unit": "",
+        "kind": "pattern",
+        "params": [],
+        "hint": "近 7 天存在定向增发公告（依赖公告数据源，离线时无法命中）",
+    },
 ]
 CATALOG_MAP: dict[str, dict[str, Any]] = {c["type"]: c for c in CATALOG}
 
@@ -284,32 +304,50 @@ def strategies_path():
     return paths.data_dir() / "custom_strategies.json"
 
 
-def _load_raw() -> list[dict[str, Any]]:
+def _read_store() -> tuple[list[Any], bool]:
     path = strategies_path()
     if not path.exists():
-        return []
+        return [], False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return []
-    items = data.get("strategies") if isinstance(data, dict) else data
+        return [], False
+    if isinstance(data, dict):
+        items = data.get("strategies")
+        seeded = bool(data.get("builtins_seeded"))
+    else:
+        items, seeded = data, False
     if not isinstance(items, list):
-        return []
+        items = []
+    return items, seeded
+
+
+def _load_raw() -> list[dict[str, Any]]:
+    raw_items, seeded = _read_store()
     out: list[dict[str, Any]] = []
-    for item in items:
+    for item in raw_items:
         if not isinstance(item, dict):
             continue
         try:
             out.append(_normalize(item, keep_id=True))
         except Exception:
             continue
+    if not seeded:
+        # 首次运行 / 旧版本升级：把 8 个内置策略写入同一份策略库，之后与自定义策略一样可增删改查
+        out = _seed_builtins(out)
+        _save_all(out)
     return out
 
 
 def _save_all(items: list[dict[str, Any]]) -> None:
     path = strategies_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"version": 1, "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "strategies": items}
+    payload = {
+        "version": 2,
+        "builtins_seeded": True,
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "strategies": items,
+    }
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
@@ -334,10 +372,15 @@ def get_strategy(strategy_id: str) -> dict[str, Any] | None:
 
 
 def strategy_key(strategy_id: str) -> str:
+    # 内置策略沿用原有 key（如 MaVolumeStrategy），保持历史记录与飞书路由兼容
+    if strategy_id in BUILTIN_KEYS:
+        return strategy_id
     return f"custom_{strategy_id}"
 
 
 def id_from_key(key: str) -> str:
+    if key in BUILTIN_KEYS:
+        return key
     return key[len("custom_"):] if key.startswith("custom_") else ""
 
 
@@ -455,8 +498,7 @@ def summary_of(strategy: dict[str, Any]) -> str:
     return joiner.join(describe_condition(c) for c in strategy.get("conditions", []))
 
 
-# 内置策略只读清单：前端在「我的策略」中展示，支持把内置逻辑复制为一份可调整的自定义策略。
-# template 为 None 表示该策略依赖横截面排名或公告数据源，无法用行情条件积木表达。
+# 内置策略默认定义：首次运行写入策略库，之后与自定义策略一样支持增删改查、启停、导入导出。
 _BUILTIN_DEFS: list[dict[str, Any]] = [
     {
         "key": "MaVolumeStrategy",
@@ -470,7 +512,6 @@ _BUILTIN_DEFS: list[dict[str, Any]] = [
                 {"type": "vol_vs_ma", "period": 20, "op": ">=", "value": 1.5, "not": False},
             ],
         },
-        "note": "条件积木按“昨日短均线≤长均线、今日上穿”判断，与原策略基本一致。",
     },
     {
         "key": "TurtleTradeStrategy",
@@ -486,7 +527,6 @@ _BUILTIN_DEFS: list[dict[str, Any]] = [
                 {"type": "pct_change", "days": 1, "op": ">", "value": 0, "not": False},
             ],
         },
-        "note": "复制后条件与原策略一致（收盘价突破前20日最高、成交额过亿、收阳且真涨）。",
     },
     {
         "key": "HighTightFlagStrategy",
@@ -501,7 +541,6 @@ _BUILTIN_DEFS: list[dict[str, Any]] = [
                 {"type": "vol_vs_ma", "period": 20, "op": "<=", "value": 0.6, "not": False},
             ],
         },
-        "note": "近似模板：原策略用“40日最高/最低>1.6”和“近10日最低不低于40日最高80%”，条件积木暂无这两个指标，已用40日涨幅近似，可自行调整。",
     },
     {
         "key": "LimitUpShakeoutStrategy",
@@ -517,7 +556,6 @@ _BUILTIN_DEFS: list[dict[str, Any]] = [
                 {"type": "support_hold", "not": False},
             ],
         },
-        "note": "复制后条件与原策略基本一致（量比阈值按≥2处理）。",
     },
     {
         "key": "UptrendLimitDownStrategy",
@@ -532,15 +570,19 @@ _BUILTIN_DEFS: list[dict[str, Any]] = [
                 {"type": "vol_vs_ma", "period": 20, "op": ">=", "value": 2, "not": False},
             ],
         },
-        "note": "复制后条件与原策略基本一致；“跌停”按板块涨跌停幅度判断。",
     },
     {
         "key": "RpsBreakoutStrategy",
         "label": "RPS突破",
         "short_reason": "120日强势+接近前高",
         "reason": "120日涨幅位于全市场前10%；收盘距120日高点不超过10%",
-        "template": None,
-        "note": "RPS 是横截面排名指标（120日涨幅全市场前10%），条件积木暂不支持，无法复制为自定义策略。",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "rps", "period": 120, "op": ">=", "value": 90, "not": False},
+                {"type": "close_vs_high", "period": 120, "op": ">=", "value": -10, "not": False},
+            ],
+        },
     },
     {
         "key": "TripleVolumeStrategy",
@@ -555,47 +597,66 @@ _BUILTIN_DEFS: list[dict[str, Any]] = [
                 {"type": "pct_change", "days": 1, "op": ">", "value": 0, "not": False},
             ],
         },
-        "note": "复制后条件与原策略一致。",
     },
     {
         "key": "PrivatePlacementStrategy",
         "label": "定增公告",
         "short_reason": "近期定增",
         "reason": "近期存在定增公告",
-        "template": None,
-        "note": "定增公告依赖实时公告数据源，无法用行情条件积木表达，不能复制为自定义策略。",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "private_placement", "not": False},
+            ],
+        },
     },
 ]
 
+BUILTIN_KEYS: tuple[str, ...] = tuple(item["key"] for item in _BUILTIN_DEFS)
 
-def builtin_templates() -> list[dict[str, Any]]:
-    """返回内置策略清单及可复制的条件模板（只读元数据，不落盘）。"""
+
+def _builtin_defaults() -> list[dict[str, Any]]:
+    """构造 8 个内置策略的默认策略记录（不改动已保存的自定义策略）。"""
     out: list[dict[str, Any]] = []
-    for idx, item in enumerate(_BUILTIN_DEFS):
-        tpl = item.get("template")
-        entry = {
-            "key": item["key"],
-            "label": item["label"],
-            "short_reason": item.get("short_reason", ""),
-            "reason": item.get("reason", ""),
-            "note": item.get("note", ""),
-            "color": idx,
-            "copyable": bool(tpl),
-            "template": None,
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    for item in _BUILTIN_DEFS:
+        tpl = item["template"]
+        raw = {
+            "id": item["key"],
+            "name": item["label"],
+            "description": item.get("reason", ""),
+            "logic": tpl.get("logic", "AND"),
+            "conditions": json.loads(json.dumps(tpl["conditions"], ensure_ascii=False)),
+            "enabled": True,
         }
-        if tpl:
-            entry["template"] = {
-                "logic": tpl.get("logic", "AND"),
-                "conditions": json.loads(json.dumps(tpl["conditions"], ensure_ascii=False)),
-            }
-            entry["summary"] = summary_of(entry["template"])
-        out.append(entry)
+        rec = _normalize(raw, keep_id=True)
+        rec["created_at"] = now
+        rec["updated_at"] = now
+        out.append(rec)
     return out
+
+
+def _seed_builtins(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把内置策略排在前面；已有同名 id 的记录保留，自定义策略追加在后面。"""
+    defaults = _builtin_defaults()
+    existing = {x["id"]: x for x in items if x["id"] in BUILTIN_KEYS}
+    custom = [x for x in items if x["id"] not in BUILTIN_KEYS]
+    return [existing.get(d["id"], d) for d in defaults] + custom
+
+
+def restore_builtins() -> dict[str, Any]:
+    """把 8 个内置策略重置为默认条件；自定义策略保留。"""
+    items = _load_raw()
+    custom = [x for x in items if x["id"] not in BUILTIN_KEYS]
+    defaults = _builtin_defaults()
+    _save_all(defaults + custom)
+    return {"restored": len(defaults), "strategies": list_strategies()}
 
 
 def _decorate(item: dict[str, Any]) -> None:
     item["summary"] = summary_of(item)
     item["key"] = strategy_key(item["id"])
+    item["builtin"] = item["id"] in BUILTIN_KEYS
 
 
 # ── 增删改、导入导出 ──
@@ -773,6 +834,10 @@ def _bars_needed(cond: dict[str, Any]) -> int:
         return max(_param(cond, "short"), _param(cond, "long")) + 1
     if t == "prev_limit_up":
         return 3
+    if t == "rps":
+        return _param(cond, "period") + 1
+    if t == "private_placement":
+        return 1
     return 2
 
 
@@ -788,11 +853,14 @@ def _limit_pct(symbol: str) -> float:
     return 9.5
 
 
-def _indicator(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt) -> float | None:
+def _indicator(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt, ctx: dict[str, Any] | None = None) -> float | None:
     t = cond["type"]
     n = len(c)
     if n < _bars_needed(cond):
         return None
+    if t == "rps":
+        period = _param(cond, "period")
+        return (ctx or {}).get("rps", {}).get(period, {}).get(symbol)
     if t == "pct_change":
         days = _param(cond, "days")
         base = float(c[-1 - days])
@@ -850,11 +918,13 @@ def _indicator(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt) -> float |
     return None
 
 
-def _pattern(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt) -> bool | None:
+def _pattern(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt, ctx: dict[str, Any] | None = None) -> bool | None:
     t = cond["type"]
     n = len(c)
     if n < _bars_needed(cond):
         return None
+    if t == "private_placement":
+        return symbol in set((ctx or {}).get("pp_symbols") or ())
     if t == "limit_up":
         pc = float(c[-2])
         if pc <= 0:
@@ -885,26 +955,28 @@ def _pattern(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt) -> bool | No
         prev_l = float(np.mean(c[-lg - 1:-1]))
         cur_s = float(np.mean(c[-s:]))
         cur_l = float(np.mean(c[-lg:]))
-        return prev_s <= prev_l and cur_s > cur_l
+        return prev_s < prev_l and cur_s > cur_l
     return None
 
 
-def _cond_ok(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt) -> bool:
+def _cond_ok(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt, ctx: dict[str, Any] | None = None) -> bool:
     meta = CATALOG_MAP[cond["type"]]
     if meta["kind"] == "numeric":
-        val = _indicator(cond, symbol, o, h, l, c, v, amt)
+        val = _indicator(cond, symbol, o, h, l, c, v, amt, ctx)
         if val is None or not math.isfinite(val):
             return False
         ok = bool(_OP_MAP[cond.get("op", ">=")](val, float(cond.get("value", 0))))
     else:
-        ok = _pattern(cond, symbol, o, h, l, c, v, amt)
+        ok = _pattern(cond, symbol, o, h, l, c, v, amt, ctx)
         if ok is None:
             return False
     return (not ok) if cond.get("not") else ok
 
 
-def _eval_condition_list(conds: list[dict[str, Any]], symbol: str, o, h, l, c, v, amt) -> list[bool]:
-    return [_cond_ok(cond, symbol, o, h, l, c, v, amt) for cond in conds]
+def _eval_condition_list(
+    conds: list[dict[str, Any]], symbol: str, o, h, l, c, v, amt, ctx: dict[str, Any] | None = None
+) -> list[bool]:
+    return [_cond_ok(cond, symbol, o, h, l, c, v, amt, ctx) for cond in conds]
 
 
 def _load_window(db_path: str, max_bars: int) -> tuple[pd.DataFrame, str]:
@@ -953,6 +1025,36 @@ def evaluate_strategies(definitions: list[dict[str, Any]], db_path: str | None =
     if df.empty or not latest:
         return {"latest_date": latest, "symbols": 0, "results": results, "load_elapsed": round(time.time() - t0, 2)}
 
+    # 横截面指标 / 事件类指标的前置数据：一次性算好供所有策略共用
+    all_conds = [c for d in definitions for c in d.get("conditions", [])]
+    ctx: dict[str, Any] = {"rps": {}, "pp_symbols": set()}
+    rps_periods = sorted({int(c.get("period", 120)) for c in all_conds if c.get("type") == "rps"})
+    if rps_periods:
+        max_period = max(rps_periods)
+        closes_map: dict[str, np.ndarray] = {}
+        for symbol, sub in df.groupby("symbol", sort=False):
+            if str(sub["date"].iloc[-1]) != latest:
+                continue
+            closes = sub["close"].to_numpy(dtype=float)
+            if len(closes) > max_period:
+                closes_map[str(symbol)] = closes
+        for period in rps_periods:
+            pcts: dict[str, float] = {}
+            for symbol, closes in closes_map.items():
+                base = float(closes[-1 - period])
+                if base > 0:
+                    pcts[symbol] = float(closes[-1]) / base - 1.0
+            if pcts:
+                rank = pd.Series(pcts).rank(pct=True) * 100.0
+                ctx["rps"][period] = {str(k): float(v) for k, v in rank.items()}
+    if any(c.get("type") == "private_placement" for c in all_conds):
+        try:
+            from sequoia_x.strategy.private_placement import PrivatePlacementStrategy
+
+            ctx["pp_symbols"] = set(PrivatePlacementStrategy(None, None).run() or [])
+        except Exception:
+            ctx["pp_symbols"] = set()
+
     defs = []
     for d in definitions:
         key = strategy_key(d["id"])
@@ -977,7 +1079,7 @@ def evaluate_strategies(definitions: list[dict[str, Any]], db_path: str | None =
         for key, d, logic, conds, _ in defs:
             st = time.time()
             try:
-                vals = _eval_condition_list(conds, str(symbol), o, h, l, c, v, amt)
+                vals = _eval_condition_list(conds, str(symbol), o, h, l, c, v, amt, ctx)
                 ok = all(vals) if logic == "AND" else any(vals)
             except Exception:
                 ok = False

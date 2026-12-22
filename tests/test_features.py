@@ -191,29 +191,72 @@ def test_lhb_offline_falls_back_to_cache(app_data, monkeypatch):
 
 # ── 自定义策略 ──
 
-def test_custom_builtin_templates():
-    items = custom.builtin_templates()
+def test_custom_builtins_seeded_and_editable(app_data):
+    """8 个内置策略写入策略库后，和自定义策略一样支持增删改查、导入导出。"""
+    items = custom.list_strategies()
     assert len(items) == 8
-    by_key = {b["key"]: b for b in items}
-    assert by_key["MaVolumeStrategy"]["copyable"] is True
-    assert by_key["MaVolumeStrategy"]["summary"] == "MA5上穿MA20（金叉） 且 量能比（较20日均量） >= 1.5倍"
-    for b in items:
-        if b["copyable"]:
-            assert b["template"] and b["summary"]
-            normalized = custom._normalize({"name": f"{b['label']}（自定义）", **b["template"]})
-            assert normalized["conditions"]
-        else:
-            assert b["template"] is None and b["note"]
-    assert by_key["RpsBreakoutStrategy"]["copyable"] is False
-    assert by_key["PrivatePlacementStrategy"]["copyable"] is False
-    # 修改模板不能影响下一次返回
-    tpl = by_key["TripleVolumeStrategy"]["template"]
-    tpl["conditions"].clear()
-    assert custom.builtin_templates()[6]["template"]["conditions"]
+    assert all(s.get("builtin") for s in items)
+    assert [s["key"] for s in items] == [
+        "MaVolumeStrategy",
+        "TurtleTradeStrategy",
+        "HighTightFlagStrategy",
+        "LimitUpShakeoutStrategy",
+        "UptrendLimitDownStrategy",
+        "RpsBreakoutStrategy",
+        "TripleVolumeStrategy",
+        "PrivatePlacementStrategy",
+    ]
+    assert items[0]["summary"] == "MA5上穿MA20（金叉） 且 量能比（较20日均量） >= 1.5倍"
+    # RPS 与定增公告也能用条件积木表达
+    assert "120日RPS排名" in items[5]["summary"]
+    assert items[7]["summary"] == "近期有定增公告"
+
+    # 改：直接编辑内置策略条件并保存，id/key 保持不变
+    ma = custom.get_strategy("MaVolumeStrategy")
+    ma["name"] = "均线放量增强"
+    ma["conditions"][1]["value"] = 2
+    saved = custom.save_strategy(ma)
+    assert saved["id"] == "MaVolumeStrategy"
+    assert saved["key"] == "MaVolumeStrategy"
+    assert saved["builtin"] is True
+    assert saved["name"] == "均线放量增强"
+    again = custom.get_strategy("MaVolumeStrategy")
+    assert again["name"] == "均线放量增强"
+    assert again["conditions"][1]["value"] == 2
+
+    # 导：单个内置策略可导出，导入后作为自定义副本保留
+    payload = custom.export_payload("MaVolumeStrategy")
+    assert len(payload["strategies"]) == 1
+    assert payload["strategies"][0]["name"] == "均线放量增强"
+    res = custom.import_strategies(json.dumps(payload, ensure_ascii=False))
+    assert res["added"] == 1
+    imported = res["items"][0]
+    assert imported["builtin"] is False
+    assert imported["key"].startswith("custom_")
+
+    # 删：删除内置策略后不会自动重新种入
+    assert custom.delete_strategy("TripleVolumeStrategy") is True
+    keys = [s["key"] for s in custom.list_strategies()]
+    assert "TripleVolumeStrategy" not in keys
+    assert len([s for s in keys if not s.startswith("custom_")]) == 7
+
+    # 恢复内置默认：8 个内置策略全部重置，自定义策略保留
+    restored = custom.restore_builtins()
+    assert restored["restored"] == 8
+    labels = [(s["key"], s["name"]) for s in restored["strategies"]]
+    assert ("MaVolumeStrategy", "均线放量") in labels
+    assert ("TripleVolumeStrategy", "三倍量") in labels
+    assert any(k.startswith("custom_") for k, _ in labels)
+    # 直接查询导出内容不受外部修改影响
+    payload2 = custom.export_payload("TripleVolumeStrategy")
+    payload2["strategies"][0]["conditions"].clear()
+    assert len(custom.export_payload("TripleVolumeStrategy")["strategies"][0]["conditions"]) == 3
 
 
 def test_custom_crud_roundtrip(app_data):
-    assert custom.list_strategies() == []
+    first = custom.list_strategies()
+    assert len([s for s in first if s.get("builtin")]) == 8
+    assert [s for s in first if not s.get("builtin")] == []
     item = custom.save_strategy(
         {
             "name": "放量突破",
@@ -229,7 +272,9 @@ def test_custom_crud_roundtrip(app_data):
     assert item["id"]
     assert item["key"] == f"custom_{item['id']}"
     assert item["summary"] == "1日涨跌幅 >= 5% 且 量能比（较20日均量） >= 1.5倍 且 非（今日收阳）"
-    assert len(custom.list_strategies()) == 1
+    custom_only = lambda: [s for s in custom.list_strategies() if not s.get("builtin")]
+    assert len(custom_only()) == 1
+    assert len(custom.list_strategies()) == 9
 
     # 名称重复
     with pytest.raises(ValueError, match="已存在"):
@@ -255,14 +300,15 @@ def test_custom_crud_roundtrip(app_data):
     assert updated["id"] == item["id"]
     assert updated["summary"] == "今日收阳"
     assert updated["enabled"] is False
-    assert len(custom.list_strategies()) == 1
-    assert custom.enabled_strategies() == []
+    assert len(custom_only()) == 1
+    assert [s for s in custom.enabled_strategies() if not s.get("builtin")] == []
+    assert len(custom.enabled_strategies()) == 8
 
     meta = custom.meta_for_key(custom.strategy_key(item["id"]))
     assert meta and meta["label"] == "放量突破 v2"
     assert custom.delete_strategy(item["id"]) is True
     assert custom.delete_strategy(item["id"]) is False
-    assert custom.list_strategies() == []
+    assert custom_only() == []
 
 
 def test_custom_import_export(app_data):
@@ -278,7 +324,7 @@ def test_custom_import_export(app_data):
     res = custom.import_strategies(text)
     assert res["added"] == 1
     assert res["errors"] == []
-    names = [s["name"] for s in custom.list_strategies()]
+    names = [s["name"] for s in custom.list_strategies() if not s.get("builtin")]
     assert names == ["策略A", "策略A (导入)"]
 
     # 直接导入单个策略对象
@@ -291,7 +337,8 @@ def test_custom_import_export(app_data):
         custom.import_strategies("not json")
 
     all_payload = custom.export_payload("")
-    assert len(all_payload["strategies"]) == 3
+    # 8 个内置策略 + 策略A + 导入副本 + 策略B
+    assert len(all_payload["strategies"]) == 11
 
 
 def test_runner_integrates_custom_strategy(app_data, monkeypatch):
@@ -311,6 +358,10 @@ def test_runner_integrates_custom_strategy(app_data, monkeypatch):
     finally:
         conn.close()
 
+    for builtin in custom.list_strategies():
+        if builtin.get("builtin"):
+            custom.delete_strategy(builtin["id"])
+
     item = custom.save_strategy(
         {
             "name": "放量突破",
@@ -318,8 +369,6 @@ def test_runner_integrates_custom_strategy(app_data, monkeypatch):
             "conditions": [{"type": "pct_change", "days": 1, "op": ">=", "value": 5}],
         }
     )
-    monkeypatch.setattr(runner, "STRATEGY_ORDER", [])
-    monkeypatch.setattr(runner, "STRATEGY_CLASSES", {})
 
     called = {}
 
@@ -405,6 +454,51 @@ def test_akshare_api_adapter_old_and_new_names():
         updater._ak_history_daily(object(), "sh600000", "20260101", "20260102", "hfq")
     with pytest.raises(AttributeError):
         updater._ak_spot(object())
+
+
+def test_custom_rps_and_private_placement_conditions(app_data, monkeypatch):
+    """RPS 横截面排名与定增公告事件类条件都能在内置策略中正常求值。"""
+    import sqlite3
+
+    from sequoia_x.strategy.private_placement import PrivatePlacementStrategy
+
+    db = app_data / "mkt.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute(
+            "CREATE TABLE stock_daily (symbol TEXT, date TEXT, open REAL, high REAL, low REAL, "
+            "close REAL, volume REAL, turnover REAL)"
+        )
+        rows = []
+        for i in range(1, 26):
+            date = f"2026-01-{i:02d}"
+            for symbol, base, drift in (("000001", 10.0, 1.01), ("000002", 10.0, 1.0), ("000003", 10.0, 0.99)):
+                close = base * (drift ** i)
+                rows.append((symbol, date, close, close * 1.01, close * 0.99, close, 1000.0 + i, 1e7))
+        conn.executemany("INSERT INTO stock_daily VALUES (?,?,?,?,?,?,?,?)", rows)
+        conn.commit()
+    finally:
+        conn.close()
+
+    rps_def = custom._normalize(
+        {
+            "name": "RPS测试",
+            "logic": "AND",
+            "conditions": [{"type": "rps", "period": 20, "op": ">=", "value": 60}],
+        },
+        keep_id=False,
+    )
+    out = custom.evaluate_strategies([rps_def], db_path=str(db))
+    assert out["results"][custom.strategy_key(rps_def["id"])]["symbols"] == ["000001", "000002"]
+
+    monkeypatch.setattr(PrivatePlacementStrategy, "run", lambda self: ["000003"])
+    pp_def = custom._normalize(
+        {"name": "定增测试", "logic": "AND", "conditions": [{"type": "private_placement"}]},
+        keep_id=False,
+    )
+    out2 = custom.evaluate_strategies([pp_def], db_path=str(db))
+    assert out2["results"][custom.strategy_key(pp_def["id"])]["symbols"] == ["000003"]
 
 
 DATABASE = paths.project_root() / "data" / "sequoia_v2.db"

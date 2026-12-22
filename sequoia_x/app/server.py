@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from sequoia_x.app import analytics, custom, lhb, paths, runner, state, updater
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.1.0"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -256,7 +256,6 @@ class Handler(BaseHTTPRequestHandler):
                         "strategies": custom.list_strategies(),
                         "catalog": custom.catalog(),
                         "catalog_version": custom.CATALOG_VERSION,
-                        "builtins": custom.builtin_templates(),
                     }
                 )
             if path == "/api/tasks/current":
@@ -368,6 +367,9 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self._json({"error": str(exc)}, 400)
                 return self._json({"ok": True, "strategy": item, "strategies": custom.list_strategies()})
+            if path == "/api/custom_strategies/restore_builtins":
+                res = custom.restore_builtins()
+                return self._json({"ok": True, "restored": res["restored"], "strategies": res["strategies"]})
             if path == "/api/custom_strategies/import":
                 raw = body.get("data") if "data" in body else body.get("text", "")
                 try:
@@ -393,9 +395,9 @@ class Handler(BaseHTTPRequestHandler):
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 if sid:
                     safe = re.sub(r'[\\/:*?"<>|\s]+', "_", payload["strategies"][0]["name"])[:24] or "策略"
-                    filename = f"自定义策略_{safe}_{stamp}.json"
+                    filename = f"策略_{safe}_{stamp}.json"
                 else:
-                    filename = f"自定义策略_全部_{stamp}.json"
+                    filename = f"策略_全部_{stamp}.json"
                 target = exp_dir / filename
                 target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
                 return self._json(

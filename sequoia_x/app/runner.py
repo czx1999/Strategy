@@ -70,14 +70,15 @@ def _noop(*_a: Any, **_k: Any) -> None:
 
 
 def label_of(strategy: str) -> str:
+    # 内置策略现在也可在「我的策略」中改名，优先读取策略库；未命中时回退默认标签
+    if strategy.startswith("custom_") or strategy in STRATEGY_ORDER:
+        meta = custom.meta_for_key(strategy)
+        if meta:
+            return meta["label"]
     if strategy in LABELS:
         return LABELS[strategy]
     if strategy in FALLBACK_LABELS:
         return FALLBACK_LABELS[strategy]
-    if strategy.startswith("custom_"):
-        meta = custom.meta_for_key(strategy)
-        if meta:
-            return meta["label"]
     return strategy.removesuffix("Strategy")
 
 
@@ -203,79 +204,67 @@ def run_selection(
     errors: dict[str, str] = {}
     ordered_results: dict[str, list[str]] = {}
 
-    custom_defs = custom.enabled_strategies()
+    # 内置策略与自定义策略统一从策略库读取并按条件积木执行；删除/停用的策略不参与选股
+    definitions = custom.enabled_strategies()
+    strategy_meta: list[dict[str, Any]] = []
     custom_meta: dict[str, dict[str, str]] = {}
-    for d in custom_defs:
+    for d in definitions:
         key = custom.strategy_key(d["id"])
-        custom_meta[key] = {
-            "label": d["name"],
-            "reason": d.get("description") or d.get("summary") or "满足自定义策略条件",
-            "short_reason": d.get("summary") or "满足自定义策略条件",
-        }
+        label = d["name"]
+        reason = d.get("description") or d.get("summary") or "满足策略条件"
+        short_reason = d.get("summary") or "满足策略条件"
+        strategy_meta.append(
+            {
+                "key": key,
+                "label": label,
+                "reason": reason,
+                "short_reason": short_reason,
+                "custom": not bool(d.get("builtin")),
+                "builtin": bool(d.get("builtin")),
+            }
+        )
+        custom_meta[key] = {"label": label, "reason": reason, "short_reason": short_reason}
 
-    n = len(STRATEGY_ORDER) + len(custom_defs)
-    for idx, name in enumerate(STRATEGY_ORDER):
-        cls = STRATEGY_CLASSES[name]
-        label = label_of(name)
-        progress(int(3 + 85 * idx / n), f"执行策略：{label}")
-        emit(f"执行策略：{label}（{idx + 1}/{n}）", "info")
-        st = time.time()
+    n = len(definitions)
+    emit(f"当前启用策略：{n} 个", "info")
+    eval_res: dict[str, Any] = {}
+    eval_error = ""
+    if n:
+        progress(3, f"执行策略（{n} 个）")
+        emit(f"执行策略（{n} 个）", "info")
         try:
-            strategy = cls(engine=engine, settings=settings)
-            selected = strategy.run()
-            if selected is None:
-                selected = []
-            selected = list(selected)
-        except Exception as exc:
-            errors[name] = f"{type(exc).__name__}: {exc}"
-            emit(f"{label} 执行异常：{type(exc).__name__}: {exc}", "warn")
-            selected = []
-        elapsed[name] = round(time.time() - st, 1)
-        count_map[name] = len(selected)
-        if selected:
-            counts[name] = selected
-            ordered_results[name] = selected
-        emit(f"{label} 选出 {len(selected)} 只（{elapsed[name]:.1f}s）", "info")
-        progress(int(3 + 85 * (idx + 1) / n), f"{label} 完成，选出 {len(selected)} 只")
-
-    if custom_defs:
-        base_idx = len(STRATEGY_ORDER)
-        progress(int(3 + 85 * base_idx / n), f"执行自定义策略（{len(custom_defs)} 个）")
-        emit(f"执行自定义策略（{len(custom_defs)} 个）", "info")
-        t_custom = time.time()
-        eval_res: dict[str, Any] = {}
-        eval_error = ""
-        try:
-            eval_res = custom.evaluate_strategies(custom_defs)
-        except Exception as exc:
+            eval_res = custom.evaluate_strategies(definitions)
+        except Exception as exc:  # noqa: BLE001
             eval_error = f"{type(exc).__name__}: {exc}"
-            emit(f"自定义策略执行异常：{eval_error}", "warn")
-        for cidx, d in enumerate(custom_defs):
-            key = custom.strategy_key(d["id"])
-            cm = custom_meta[key]
-            label = cm["label"]
-            res = (eval_res.get("results") or {}).get(key) or {}
-            if eval_error:
-                errors[key] = eval_error
-                selected = []
-                elapsed[key] = 0.0
-            else:
-                selected = list(res.get("symbols") or [])
-                elapsed[key] = round(float(res.get("elapsed") or 0.0), 1)
-                if res.get("error"):
-                    errors[key] = str(res["error"])
-            count_map[key] = len(selected)
-            if selected:
-                counts[key] = selected
-                ordered_results[key] = selected
-            emit(f"自定义策略「{label}」选出 {len(selected)} 只（{elapsed[key]:.1f}s）", "info")
-            progress(
-                int(3 + 85 * (base_idx + cidx + 1) / n),
-                f"自定义策略「{label}」完成，选出 {len(selected)} 只",
-            )
+            emit(f"策略执行异常：{eval_error}", "warn")
+
+    for idx, d in enumerate(definitions):
+        key = custom.strategy_key(d["id"])
+        sm = next((x for x in strategy_meta if x["key"] == key), {})
+        label = sm.get("label", key)
+        res = (eval_res.get("results") or {}).get(key) or {}
+        if eval_error:
+            errors[key] = eval_error
+            selected: list[str] = []
+            el = 0.0
+        else:
+            selected = list(res.get("symbols") or [])
+            el = round(float(res.get("elapsed") or 0.0), 1)
+            if res.get("error"):
+                errors[key] = str(res["error"])
+        elapsed[key] = el
+        count_map[key] = len(selected)
+        if selected:
+            counts[key] = selected
+            ordered_results[key] = selected
+        emit(f"{label} 选出 {len(selected)} 只（{el:.1f}s）", "info")
+        progress(
+            int(3 + 85 * (idx + 1) / max(n, 1)),
+            f"{label} 完成，选出 {len(selected)} 只",
+        )
 
     duration = time.time() - t0
-    meta: dict[str, Any] = {"counts": count_map, "elapsed": elapsed, "errors": errors}
+    meta: dict[str, Any] = {"counts": count_map, "elapsed": elapsed, "errors": errors, "defs": strategy_meta}
     if custom_meta:
         meta["custom"] = custom_meta
     progress(93, "保存选股记录")
@@ -329,37 +318,61 @@ def build_run_detail(run_id: int) -> dict[str, Any]:
         return label, reason, short_reason
 
     strategy_rows = []
-    for key in STRATEGY_ORDER:
-        cnt = int(counts_all.get(key, len(counts.get(key, []))))
-        label, reason, short_reason = _row_meta(key)
-        strategy_rows.append(
-            {
-                "key": key,
-                "label": label,
-                "count": cnt,
-                "elapsed": elapsed.get(key),
-                "reason": reason,
-                "short_reason": short_reason,
-                "error": errors.get(key, ""),
-                "custom": False,
-            }
-        )
-    for key in counts_all:
-        if key not in STRATEGY_ORDER:
+    saved_defs = meta.get("defs")
+    if isinstance(saved_defs, list):
+        for item in saved_defs:
+            key = str(item.get("key") or "")
+            if not key:
+                continue
+            cnt = int(counts_all.get(key, len(counts.get(key, []))))
+            strategy_rows.append(
+                {
+                    "key": key,
+                    "label": item.get("label") or label_of(key),
+                    "count": cnt,
+                    "elapsed": elapsed.get(key),
+                    "reason": item.get("reason") or REASONS.get(key, "满足策略条件"),
+                    "short_reason": item.get("short_reason") or SHORT_REASONS.get(key, "满足策略条件"),
+                    "error": errors.get(key, ""),
+                    "custom": bool(item.get("custom", key.startswith("custom_"))),
+                    "builtin": bool(item.get("builtin", key in STRATEGY_ORDER)),
+                }
+            )
+    else:
+        # 旧版本历史记录没有保存策略清单，按原 8 个内置策略顺序展示
+        for key in STRATEGY_ORDER:
+            cnt = int(counts_all.get(key, len(counts.get(key, []))))
             label, reason, short_reason = _row_meta(key)
             strategy_rows.append(
                 {
                     "key": key,
                     "label": label,
-                    "count": int(counts_all[key]),
+                    "count": cnt,
                     "elapsed": elapsed.get(key),
                     "reason": reason,
                     "short_reason": short_reason,
                     "error": errors.get(key, ""),
-                    "custom": key.startswith("custom_"),
+                    "custom": False,
                 }
             )
+        for key in counts_all:
+            if key not in STRATEGY_ORDER:
+                label, reason, short_reason = _row_meta(key)
+                strategy_rows.append(
+                    {
+                        "key": key,
+                        "label": label,
+                        "count": int(counts_all[key]),
+                        "elapsed": elapsed.get(key),
+                        "reason": reason,
+                        "short_reason": short_reason,
+                        "error": errors.get(key, ""),
+                        "custom": key.startswith("custom_"),
+                    }
+                )
 
+    saved_row_order = [row["key"] for row in strategy_rows]
+    saved_label_map = {row["key"]: row["label"] for row in strategy_rows}
     symbol_map: dict[str, list[str]] = {}
     for strategy, symbols in counts.items():
         for sym in symbols:
@@ -367,13 +380,13 @@ def build_run_detail(run_id: int) -> dict[str, Any]:
 
     stocks = []
     for sym, strats in symbol_map.items():
-        ordered = [s for s in STRATEGY_ORDER if s in strats] + [s for s in strats if s not in STRATEGY_ORDER]
+        ordered = [s for s in saved_row_order if s in strats] + [s for s in strats if s not in saved_row_order]
         stocks.append(
             {
                 "symbol": sym,
                 "name": names.get(sym, ""),
                 "strategies": ordered,
-                "strategy_labels": [label_of(s) for s in ordered],
+                "strategy_labels": [saved_label_map.get(s) or label_of(s) for s in ordered],
                 "xueqiu": xueqiu_url(sym),
             }
         )
@@ -505,25 +518,18 @@ def overview() -> dict[str, Any]:
 
 
 def strategies_meta() -> list[dict[str, Any]]:
+    """返回策略库中全部策略（内置 + 自定义，含已停用）的元数据。"""
     out = []
-    for key in STRATEGY_ORDER:
-        out.append(
-            {
-                "key": key,
-                "label": label_of(key),
-                "reason": REASONS.get(key, "满足策略条件"),
-                "short_reason": SHORT_REASONS.get(key, "满足策略条件"),
-                "custom": False,
-            }
-        )
     for item in custom.list_strategies():
+        builtin = bool(item.get("builtin"))
         out.append(
             {
                 "key": item["key"],
                 "label": item["name"],
-                "reason": item.get("description") or item.get("summary") or "满足自定义策略条件",
-                "short_reason": item.get("summary") or "满足自定义策略条件",
-                "custom": True,
+                "reason": item.get("description") or item.get("summary") or "满足策略条件",
+                "short_reason": item.get("summary") or "满足策略条件",
+                "custom": not builtin,
+                "builtin": builtin,
                 "enabled": item.get("enabled", True),
             }
         )
