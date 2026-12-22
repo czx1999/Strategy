@@ -85,8 +85,11 @@ def _verify(db: Path) -> None:
     size_mb = db.stat().st_size / 1048576
     if size_mb < 50:
         raise RuntimeError(f"数据库体积异常：{size_mb:.1f} MB")
-    with sqlite3.connect(str(db)) as conn:
+    conn = sqlite3.connect(str(db))
+    try:
         row = conn.execute("SELECT COUNT(*), MAX(date) FROM stock_daily").fetchone()
+    finally:
+        conn.close()
     rows, latest = int(row[0] or 0), row[1]
     if rows < 100_000 or not latest:
         raise RuntimeError(f"数据库内容异常：{rows} 行，最新日期 {latest}")
