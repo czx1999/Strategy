@@ -27,6 +27,7 @@ from sequoia_x.strategy.turtle_trade import TurtleTradeStrategy
 from sequoia_x.strategy.uptrend_limit_down import UptrendLimitDownStrategy
 from sequoia_x.strategy.rps_breakout import RpsBreakoutStrategy
 from sequoia_x.strategy.private_placement import PrivatePlacementStrategy
+from sequoia_x.strategy.triple_volume import TripleVolumeStrategy
 
 
 def main() -> None:
@@ -35,6 +36,15 @@ def main() -> None:
         "--backfill",
         action="store_true",
         help="回填模式：通过 baostock 拉取全市场历史 K 线（约12分钟）",
+    )
+    parser.add_argument(
+        "--sync-date",
+        help="只同步到指定日期并退出，例如 2026-12-02",
+    )
+    parser.add_argument(
+        "--skip-sync",
+        action="store_true",
+        help="跳过行情同步，直接使用数据库中的最新数据选股",
     )
     args = parser.parse_args()
 
@@ -49,6 +59,12 @@ def main() -> None:
         # 3. 初始化数据引擎
         engine = DataEngine(settings)
 
+        if args.sync_date:
+            logger.info(f"进入指定日期同步模式：{args.sync_date}")
+            count = engine.sync_today_bulk(target_date=args.sync_date)
+            logger.info(f"指定日期同步完成，写入 {count} 条数据")
+            return
+
         if args.backfill:
             # ── 回填模式：单线程保守拉历史 K 线，自动多轮重跑 ──
             logger.info("进入回填模式...")
@@ -58,9 +74,15 @@ def main() -> None:
             return
 
         # ── 日常模式：单次 API 补今天 + 策略 + 推送 ──
-        logger.info("开始拉取最新快照...")
-        count = engine.sync_today_bulk()
-        logger.info(f"快照同步完成，写入 {count} 只股票")
+        if args.skip_sync:
+            logger.info("跳过行情同步，使用数据库最新数据选股")
+        else:
+            logger.info("开始拉取最新快照...")
+            count = engine.sync_today_bulk()
+            logger.info(f"快照同步完成，写入 {count} 只股票")
+            if count == 0:
+                logger.warning("未获取到新的行情数据，终止本次选股")
+                return
 
         # 4. 策略列表（新增策略在此追加即可）
         strategies: list[BaseStrategy] = [
@@ -71,11 +93,13 @@ def main() -> None:
             UptrendLimitDownStrategy(engine=engine, settings=settings),
             RpsBreakoutStrategy(engine=engine, settings=settings),
             PrivatePlacementStrategy(engine=engine, settings=settings),
+            TripleVolumeStrategy(engine=engine, settings=settings),
         ]
 
         notifier = FeishuNotifier(settings)
 
-        # 5. 遍历策略，有结果则推送至对应机器人
+        # 5. 遍历策略，收集结果后合并推送
+        results: dict[str, list[str]] = {}
         for strategy in strategies:
             strategy_name = type(strategy).__name__
             logger.info(f"执行策略：{strategy_name}")
@@ -84,13 +108,14 @@ def main() -> None:
             logger.info(f"{strategy_name} 选出 {len(selected)} 只股票")
 
             if selected:
-                notifier.send(
-                    symbols=selected,
-                    strategy_name=strategy_name,
-                    webhook_key=strategy.webhook_key,
-                )
+                results[strategy_name] = selected
             else:
-                logger.info(f"{strategy_name} 无选股结果，跳过推送")
+                logger.info(f"{strategy_name} 无选股结果")
+
+        if results:
+            notifier.send_summary(results)
+        else:
+            logger.info("所有策略均无选股结果，跳过飞书推送")
 
     except Exception:
         try:

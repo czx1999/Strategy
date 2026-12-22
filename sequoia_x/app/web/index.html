@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sequoia-X 选股</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true">
+            <rect x="4" y="22" width="6" height="14" rx="1.5" fill="#E5484D"/>
+            <rect x="5.5" y="26" width="3" height="7" fill="#fff" opacity=".85"/>
+            <rect x="14" y="12" width="6" height="24" rx="1.5" fill="#E5484D"/>
+            <rect x="15.5" y="16" width="3" height="16" fill="#fff" opacity=".85"/>
+            <rect x="24" y="4" width="6" height="32" rx="1.5" fill="#F06262"/>
+            <rect x="25.5" y="8" width="3" height="24" fill="#fff" opacity=".85"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">Sequoia-X</div>
+          <div class="brand-sub">A 股策略选股终端</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <a class="nav-item" data-page="overview">
+          <span class="nav-ico" data-icon="overview"></span><span>概览</span>
+        </a>
+        <a class="nav-item" data-page="selection">
+          <span class="nav-ico" data-icon="selection"></span><span>选股结果</span>
+          <span class="nav-badge" id="navSelectionBadge"></span>
+        </a>
+        <a class="nav-item" data-page="lhb">
+          <span class="nav-ico" data-icon="lhb"></span><span>龙虎榜</span>
+        </a>
+        <a class="nav-item" data-page="history">
+          <span class="nav-ico" data-icon="history"></span><span>历史记录</span>
+        </a>
+        <a class="nav-item" data-page="stats">
+          <span class="nav-ico" data-icon="stats"></span><span>策略统计</span>
+        </a>
+        <a class="nav-item" data-page="settings">
+          <span class="nav-ico" data-icon="settings"></span><span>设置</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="foot-pill" id="footDataDate">
+          <span class="dot dot-idle"></span><span>加载中…</span>
+        </div>
+        <div class="foot-version" id="footVersion">Sequoia-X</div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">概览</h1>
+          <p id="pageSubtitle" class="page-sub">—</p>
+        </div>
+        <div class="topbar-right">
+          <div id="globalTaskPill" class="task-pill hidden"></div>
+        </div>
+      </header>
+      <main id="view" class="view"></main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

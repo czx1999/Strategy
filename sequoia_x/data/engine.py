@@ -33,23 +33,53 @@ CREATE INDEX IF NOT EXISTS idx_symbol_date ON stock_daily (symbol, date);
 
 def _bs_fetch_batch(tasks: list) -> list:
     """多进程 worker：独立 login，批量拉取 baostock 数据。"""
+    import time
+
     import baostock as bs
-    bs.login()
+
+    def _login() -> bool:
+        for attempt in range(3):
+            login_result = bs.login()
+            if login_result.error_code == "0":
+                return True
+            if attempt < 2:
+                time.sleep(2 ** (attempt + 1))
+        return False
+
+    if not _login():
+        return []
+
     results = []
-    for symbol, bs_code, start, end in tasks:
-        rs = bs.query_history_k_data_plus(
-            bs_code,
-            "date,open,high,low,close,volume,amount",
-            start_date=start,
-            end_date=end,
-            frequency="d",
-            adjustflag="1",  # 后复权
-        )
-        if rs.error_code != "0":
-            continue
-        while rs.next():
-            results.append([symbol] + rs.get_row_data())
-    bs.logout()
+    try:
+        for symbol, bs_code, start, end in tasks:
+            symbol_rows = []
+            for attempt in range(3):
+                symbol_rows = []
+                try:
+                    rs = bs.query_history_k_data_plus(
+                        bs_code,
+                        "date,open,high,low,close,volume,amount",
+                        start_date=start,
+                        end_date=end,
+                        frequency="d",
+                        adjustflag="1",  # 后复权
+                    )
+                    if rs.error_code != "0":
+                        raise RuntimeError(rs.error_msg)
+                    while rs.next():
+                        symbol_rows.append([symbol] + rs.get_row_data())
+                    results.extend(symbol_rows)
+                    break
+                except Exception as exc:
+                    if attempt == 2:
+                        logger.warning(f"[{symbol}] 日常同步连续失败，跳过：{exc}")
+                        break
+                    time.sleep(2 ** (attempt + 1))
+                    bs.logout()
+                    if not _login():
+                        break
+    finally:
+        bs.logout()
     return results
 
 
@@ -94,12 +124,12 @@ class DataEngine:
 
     # ── 数据同步 ──
 
-    def sync_today_bulk(self) -> int:
-        """多进程并行通过 baostock 拉取增量数据（后复权），写入 SQLite。"""
+    def sync_today_bulk(self, target_date: str | None = None) -> int:
+        """并行拉取增量数据（后复权），可指定只同步到某个交易日。"""
         from datetime import date, timedelta
         from multiprocessing import Pool
 
-        today_str = date.today().strftime("%Y-%m-%d")
+        target_date_str = target_date or date.today().strftime("%Y-%m-%d")
 
         tasks = []
         with sqlite3.connect(self.db_path) as conn:
@@ -112,12 +142,12 @@ class DataEngine:
             return 0
 
         for symbol, last_date in rows:
-            if last_date and last_date >= today_str:
+            if last_date and last_date >= target_date_str:
                 continue
-            start = today_str
+            start = target_date_str
             if last_date:
                 start = (date.fromisoformat(last_date) + timedelta(days=1)).strftime("%Y-%m-%d")
-            tasks.append((symbol, self._to_baostock_code(symbol), start, today_str))
+            tasks.append((symbol, self._to_baostock_code(symbol), start, target_date_str))
 
         if not tasks:
             logger.info("所有股票已是最新，无需更新")
@@ -125,7 +155,7 @@ class DataEngine:
 
         logger.info(f"需要更新 {len(tasks)} 只股票，启动多进程并行拉取...")
 
-        n_workers = min(8, len(tasks))
+        n_workers = min(4, len(tasks))
         chunks = [tasks[i::n_workers] for i in range(n_workers)]
 
         with Pool(n_workers) as pool:
@@ -146,10 +176,15 @@ class DataEngine:
         df = df[df["volume"] > 0]
 
         count = len(df)
+        cols = ["symbol", "date", "open", "high", "low", "close", "volume", "turnover"]
+        records = df[cols].itertuples(index=False, name=None)
         with sqlite3.connect(self.db_path) as conn:
-            for d in df["date"].unique().tolist():
-                conn.execute("DELETE FROM stock_daily WHERE date = ?", (d,))
-            df.to_sql("stock_daily", conn, if_exists="append", index=False, method="multi", chunksize=500)
+            # 逐行 UPSERT：绝不能按日期整表 DELETE，否则部分股票补历史日期时会把当天全市场数据清空
+            conn.executemany(
+                "INSERT OR REPLACE INTO stock_daily "
+                "(symbol, date, open, high, low, close, volume, turnover) VALUES (?,?,?,?,?,?,?,?)",
+                records,
+            )
             conn.commit()
 
         logger.info(f"sync_today_bulk: 写入 {count} 条数据")

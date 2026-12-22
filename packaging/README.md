@@ -1,0 +1,161 @@
+# Sequoia-X 选股桌面版
+
+把原来的命令行选股流程做成了一个可以直接安装的桌面软件：本地界面操作、内置行情数据库、自动更新数据、8 个策略一键选股、结果表格与雪球链接、一键推送飞书、历史存档与策略回测统计。
+
+> 数据与策略均来自项目原有代码，策略阈值和选股条件没有任何改动。统计与回测为历史复盘，不构成投资建议。
+
+## 一、安装与使用
+
+### macOS
+
+1. 双击打开 `dist/Sequoia-X_1.0.0_arm64.dmg`（Apple 芯片）或对应架构的 dmg。
+2. 把 `Sequoia-X` 拖进「应用程序」文件夹。
+3. 首次启动会复制初始行情数据库（约 470MB），只需等待几秒到十几秒。
+4. 如果提示「无法验证开发者」：在「应用程序」里右键点击 `Sequoia-X` → 打开；或到「系统设置 → 隐私与安全性」点击「仍要打开」。也可以在终端执行：
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Sequoia-X.app
+   ```
+
+当前构建为 ad-hoc 本地签名、未做 Apple 公证，所以只在本机直接构建时可以直接打开；通过网盘/微信传给别的 Mac 时通常需要在「隐私与安全性」里手动放行。
+
+### Windows
+
+在 Windows 上构建后会得到 `dist/Sequoia-X_Setup_1.0.0.exe`（Inno Setup 安装包）或免安装的 `dist/Sequoia-X/` 文件夹（双击其中的 `Sequoia-X.exe`）。
+
+- 需要系统自带 **Microsoft Edge WebView2 Runtime**（Windows 11 默认已有，Windows 10 一般随 Edge 安装；缺失时到微软官网安装）。
+- 未购买代码签名证书时，SmartScreen 可能提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」。
+
+> PyInstaller 不能跨平台编译：macOS 上无法直接产出 Windows 的 exe。Windows 构建脚本已经准备好，在 Windows 电脑上按下面「构建 Windows 安装包」执行即可。
+
+### 首次使用
+
+1. **设置 → 飞书推送**：粘贴飞书机器人 Webhook 地址并保存（不会在界面中回显；配置保存在本地 `config.json`，权限 `600`）。
+2. **概览 → 今日工作台**：点击「一键更新并选股」。程序会先更新数据库到最近一个已收盘交易日，再依次运行 8 个策略并保存记录；勾选「完成后推送飞书」时自动推汇总卡片和明细卡片。
+3. **选股结果**：查看去重后的股票列表，可按策略筛选、按代码/名称搜索、打开雪球链接、导出 CSV。
+4. **历史记录**：每次选股都会存档，可回看任意一次结果或重新推送飞书。
+5. **策略统计**：7 个技术策略的历史信号回测，支持近 1 月 / 近 3 月 / 近 1 年 / 全部；口径为信号日收盘后选出、t+1 开盘买入，分别持有到 t+1/t+2/t+3/t+4 收盘卖出。
+
+### 数据更新说明
+
+- 优先尝试 Baostock 主源；被限流/拉黑或网络不可用时自动切换到新浪备用源。
+- 新浪备用链路：收盘快照 → 历史日线（后复权按库内前收比例缩放）→ 分钟线聚合兜底（用于 689009 等特殊标的）。
+- 每个交易日写入后自动校验覆盖率（≥ 前一交易日只数的 95%）、价格合法性与重复行。
+- 非交易日、盘中未收盘等情况会自动识别，不会写入脏数据。
+
+## 二、数据保存位置
+
+| 平台 | 目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/Sequoia-X/` |
+| Windows | `%APPDATA%\Sequoia-X\` |
+
+目录内包含：
+
+- `sequoia_v2.db`：行情数据库（种子数据截至 2026-12-18，共 718 个交易日、5215 只股票）。
+- `stock_names.csv`：股票名称缓存。
+- `config.json`：飞书 Webhook、自动推送开关。
+- `app_state.db`：选股运行记录。
+- `analytics_cache.json`：策略统计缓存。
+- `exports/`：导出的 CSV。
+- `last_task.log`：最近一次任务日志。
+
+可用环境变量 `SEQUOIA_APP_DATA` 指定其他数据目录（例如测试时）。升级新版本 App 不会覆盖用户数据目录里的数据。
+
+## 三、开发模式运行
+
+```bash
+uv sync --extra dev --extra desktop
+.venv/bin/python run_app.py                 # 直接打开桌面窗口
+SEQUOIA_APP_PORT=8765 .venv/bin/python -m sequoia_x.app.server   # 只启动本地 API，浏览器访问
+SEQUOIA_HEADLESS=1 .venv/bin/python run_app.py                    # 无窗口模式，打印 SEQUOIA_URL
+SEQUOIA_SELFTEST=1 .venv/bin/python run_app.py                    # 检查依赖与数据源库是否完整
+```
+
+## 四、重新构建
+
+### macOS
+
+```bash
+bash packaging/build_mac.sh
+```
+
+脚本依次生成图标、PyInstaller 打包 `.app`、ad-hoc 签名、用 `hdiutil` 生成 `dist/Sequoia-X_1.0.0_<arch>.dmg`。
+
+### 构建 Windows 安装包
+
+在 Windows 电脑上：
+
+1. 安装 Python 3.10+（勾选 Add python.exe to PATH）。
+2. 在项目根目录双击运行 `packaging\build_windows.bat`（或在命令行执行）。
+3. 脚本会安装依赖、生成图标、用 `packaging\sequoia.spec` 打包出 `dist\Sequoia-X\Sequoia-X.exe`。
+4. 如果本机装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，脚本会自动编译 `packaging\sequoia_setup.iss`，在 `dist\` 下生成 `Sequoia-X_Setup_1.0.0.exe`。
+
+Windows 打包同样内置种子数据库（约 470MB），所以安装包/目录体积会比较大，这是正常的。
+
+## 五、打包自检
+
+构建完成后可执行：
+
+```bash
+# macOS 示例：用独立数据目录无窗口启动
+SEQUOIA_HEADLESS=1 SEQUOIA_APP_DATA=/tmp/seq-testdata \
+  ./dist/Sequoia-X.app/Contents/MacOS/Sequoia-X
+
+# 检查依赖（numpy / pandas / akshare / baostock / webview）
+SEQUOIA_SELFTEST=1 ./dist/Sequoia-X.app/Contents/MacOS/Sequoia-X
+```
+
+Windows 下在 `dist\Sequoia-X\` 目录执行 `set SEQUOIA_SELFTEST=1 && Sequoia-X.exe`（无控制台时可在 cmd 中查看返回码）。
+
+## 六、文件说明
+
+| 文件 | 作用 |
+| --- | --- |
+| `sequoia_x/app/` | 桌面版后端：路径、配置与状态、数据更新、选股执行、统计、本地 HTTP 服务、桌面窗口 |
+| `sequoia_x/app/web/` | 前端页面（原生 HTML/CSS/JS，无外部 CDN 依赖，离线可用） |
+| `run_app.py` | 桌面版入口，也是 PyInstaller 入口 |
+| `packaging/sequoia.spec` | PyInstaller 配置（macOS / Windows 共用） |
+| `packaging/make_icon.py` | 生成 icon.png / icon.icns / icon.ico |
+| `packaging/build_mac.sh` | macOS 一键构建脚本 |
+| `packaging/build_windows.bat` + `sequoia_setup.iss` | Windows 构建与 Inno Setup 安装包脚本 |
+| `tests/test_app.py` | 桌面版模块单元测试 |
+
+## 七、GitHub Actions 自动构建（Windows + macOS）
+
+仓库已提供 `.github/workflows/build-desktop.yml`：代码推送到 GitHub 后，Actions 会自动在
+`macos-14`（Apple Silicon）和 `windows-latest` 上分别打包，无需本地安装 Windows/Mac 构建环境。
+
+### 一次性准备
+
+1. 把代码推送到你自己的 GitHub 仓库（`master` 或 `main` 分支）。
+   仓库需要包含 `data/stock_names.csv` 和 `data/analytics_cache.json`（`.gitignore` 已放行），
+   但**不需要也不应该提交 470MB 的 `sequoia_v2.db`**。
+2. 在仓库的 **Releases** 页面新建一个标签为 `seed-v1` 的 Release（不是 `v*` 标签，不会触发打包），
+   把压缩后的种子库 `sequoia_v2.db.gz` 作为附件上传。仓库本地可用以下命令生成：
+
+   ```bash
+   mkdir -p dist && gzip -c data/sequoia_v2.db > dist/sequoia_v2.db.gz
+   ```
+
+   默认下载地址为：
+   `https://github.com/<owner>/<repo>/releases/download/seed-v1/sequoia_v2.db.gz`
+   如果种子库放在其他地址，可在仓库 **Settings → Secrets and variables → Actions → Variables**
+   新增变量 `SEED_DB_URL` 指向直链（支持 `.gz` 或未压缩 `.db`）。
+
+### 触发与产物
+
+- 推送到 `master` / `main`，或在 Actions 页面手动点击 **Run workflow**：仅构建并上传 artifact。
+- 推送 `v` 开头的标签（如 `v1.0.0`）：构建完成后自动创建 GitHub Release 并附上安装包。
+- 产物：
+  - macOS：`Sequoia-X_1.0.0_arm64.dmg`、`Sequoia-X_1.0.0_macOS_arm64.zip`
+  - Windows：`Sequoia-X_Setup_1.0.0.exe`、`Sequoia-X_1.0.0_windows_x64_portable.zip`
+- 每次构建会先下载种子库并运行 `tests/test_app.py`、`tests/test_strategy.py`、`tests/test_data_engine.py`。
+- 自动构建产物未做 Apple 公证 / Windows 代码签名，首次打开仍需按前面说明手动放行。
+
+## 八、注意事项
+
+- 飞书 Webhook 等同机器人写权限，请勿把 `config.json` 或 `.env` 发给他人。
+- 行情数据来自公开接口（Baostock、新浪财经），接口限流或网络异常时更新可能失败，失败不会清空已有数据，稍后可重试。
+- 盘中点击更新只会补到上一个已收盘交易日；15:05 之后才会把当天作为目标交易日。
+- 选股结果、历史统计均为程序按既定策略计算的结果，历史表现不代表未来收益。
