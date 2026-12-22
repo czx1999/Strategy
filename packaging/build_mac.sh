@@ -11,10 +11,15 @@ VERSION="1.0.0"
 ARCH="$(uname -m)"
 
 if [ ! -x "$PY" ]; then
-  echo "未找到 Python 环境：$PY"
-  echo "请先执行：uv sync --extra dev --extra desktop"
-  exit 1
+  if command -v "$PY" >/dev/null 2>&1; then
+    PY="$(command -v "$PY")"
+  else
+    echo "未找到 Python 环境：$PY"
+    echo "请先执行：uv sync --extra dev --extra desktop"
+    exit 1
+  fi
 fi
+PY="$(cd "$(dirname "$PY")" && pwd)/$(basename "$PY")"
 
 echo "[1/4] 生成应用图标..."
 "$PY" packaging/make_icon.py
