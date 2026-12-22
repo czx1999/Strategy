@@ -11,6 +11,7 @@ const ICONS = {
   stats: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 20v-7M12 20V4M19 20v-11"/></svg>',
   settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.6v2.8M12 18.6v2.8M2.6 12h2.8M18.6 12h2.8M5.3 5.3l2 2M16.7 16.7l2 2M18.7 5.3l-2 2M7.3 16.7l-2 2"/></svg>',
   lhb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h15M15.5 5L19 8.5 15.5 12"/><path d="M20 15.5H5M8.5 12L5 15.5 8.5 19"/></svg>',
+  custom: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
   info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.4v.2"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-1.8 6.4"/><path d="M20 4.5V11h-6.5"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8l12.5 7.2L7 19.2z"/></svg>',
@@ -29,6 +30,7 @@ const PAGE_META = {
   overview: ['概览', '数据状态与今日工作台'],
   selection: ['选股结果', '查看命中股票、入选原因与雪球链接'],
   lhb: ['龙虎榜', '每日交易公开信息 · 买入前五 / 卖出前五席位'],
+  custom: ['我的策略', '自由组合条件 · 保存后随时调整 · 支持导入导出'],
   history: ['历史记录', '每次选股运行的时间与结果存档'],
   stats: ['策略统计', '基于全部历史数据的策略信号表现回测'],
   settings: ['设置', '飞书推送、数据目录与策略说明'],
@@ -53,6 +55,16 @@ const state = {
   lhbExpanded: {},
   lhbFocus: '',
   lhbStock: null,
+  customCatalog: [],
+  customList: [],
+  customDraft: null,
+  customDirty: false,
+  customTest: null,
+  customTestLoading: false,
+  customSaving: false,
+  customShowImport: false,
+  customImportText: '',
+  customImportError: '',
   task: null,
   filter: 'all',
   search: '',
@@ -278,6 +290,9 @@ async function navigate(page, skipLoad) {
   } else if (page === 'lhb') {
     await enterLhb();
     if (state.navToken !== token) return;
+  } else if (page === 'custom') {
+    await enterCustom();
+    if (state.navToken !== token) return;
   } else if (page === 'history') {
     await enterHistory();
     if (state.navToken !== token) return;
@@ -357,11 +372,12 @@ function renderOverview() {
 
   const autoPush = state.settings ? !!state.settings.auto_push : true;
   const webhookOk = ov.webhook_configured;
+  const runnableCount = (state.strategies || []).filter((s) => s.custom !== true || s.enabled !== false).length || 8;
   const opsHtml = `
     <div class="ops">
       <div class="ops-left">
         <div class="ops-title">今日工作台</div>
-        <div class="ops-desc">更新行情 → 运行 8 个策略 → 汇总推送飞书${webhookOk ? '' : '（尚未配置飞书 Webhook）'}</div>
+        <div class="ops-desc">更新行情 → 运行 ${runnableCount} 个策略 → 汇总推送飞书${webhookOk ? '' : '（尚未配置飞书 Webhook）'}</div>
       </div>
       <div class="ops-actions">
         <label class="switch" title="勾选后，选股完成自动推送汇总卡片到飞书">
@@ -871,6 +887,443 @@ function renderLhbStockPanel(d) {
   panel.innerHTML = `<div class="card lhb-stock-panel">${head}<div class="lhb-stock-body">${body}</div></div>`;
 }
 
+// ── 我的策略（自定义条件策略） ──
+const CUSTOM_MAX_CONDS = 20;
+
+function customClone(v) { return JSON.parse(JSON.stringify(v)); }
+function customMetaOf(type) { return (state.customCatalog || []).find((m) => m.type === type) || null; }
+function customCondDefaults(meta) {
+  const c = { type: meta.type, not: false };
+  (meta.params || []).forEach((p) => { c[p.key] = p.default; });
+  if (meta.kind === 'numeric') {
+    c.op = meta.default_op || '>=';
+    c.value = meta.default_value != null ? meta.default_value : 0;
+  }
+  return c;
+}
+function emptyCustomDraft() {
+  const cat = state.customCatalog || [];
+  const conditions = cat.length ? [customCondDefaults(cat[0])] : [];
+  return { id: '', name: '', description: '', logic: 'AND', conditions, enabled: true };
+}
+function draftFromItem(item) {
+  return {
+    id: item.id,
+    name: item.name || '',
+    description: item.description || '',
+    logic: item.logic === 'OR' ? 'OR' : 'AND',
+    conditions: customClone(item.conditions || []),
+    enabled: item.enabled !== false,
+  };
+}
+function customFmtNum(v) {
+  if (v === '' || v == null) return '?';
+  const n = Number(v);
+  if (!isFinite(n)) return '?';
+  if (Number.isInteger(n)) return String(n);
+  return String(Math.round(n * 10000) / 10000);
+}
+function customCondLabel(meta, c) {
+  let s = meta.label || meta.type;
+  (meta.params || []).forEach((p) => {
+    const v = c[p.key] != null && c[p.key] !== '' ? c[p.key] : p.default;
+    s = s.replace('{' + p.key + '}', String(v));
+  });
+  return s;
+}
+function customDescribeCond(c) {
+  const meta = customMetaOf(c.type);
+  if (!meta) return c.type || '未知条件';
+  const label = customCondLabel(meta, c);
+  let text = label;
+  if (meta.kind === 'numeric') text = `${label} ${c.op || '>='} ${customFmtNum(c.value)}${meta.unit || ''}`;
+  return c.not ? `非（${text}）` : text;
+}
+function customSummaryOf(d) {
+  const joiner = d.logic === 'OR' ? ' 或 ' : ' 且 ';
+  return (d.conditions || []).map(customDescribeCond).join(joiner) || '尚未添加条件';
+}
+function customTypeOptions(selected) {
+  const groups = {};
+  (state.customCatalog || []).forEach((m) => {
+    const g = m.group || '其他';
+    (groups[g] = groups[g] || []).push(m);
+  });
+  return Object.keys(groups).map((g) => `<optgroup label="${esc(g)}">${groups[g].map((m) => {
+    const label = (m.label || m.type).replace(/\{(\w+)\}/g, (_, k) => {
+      const p = (m.params || []).find((x) => x.key === k);
+      return p ? String(p.default) : k;
+    });
+    return `<option value="${esc(m.type)}" ${m.type === selected ? 'selected' : ''}>${esc(label)}</option>`;
+  }).join('')}</optgroup>`).join('');
+}
+function customCondRowHTML(c, i, total) {
+  const meta = customMetaOf(c.type) || { params: [], kind: 'pattern' };
+  const params = (meta.params || []).map((p) => `<label class="cs-param"><span>${esc(p.label)}</span><input type="number" class="cs-num cs-pnum" min="${p.min}" max="${p.max}" step="1" data-ci="${i}" data-ck="${esc(p.key)}" value="${esc(c[p.key] != null ? c[p.key] : p.default)}"></label>`).join('');
+  let cmp = '';
+  if (meta.kind === 'numeric') {
+    const ops = [['>=', '≥'], ['>', '＞'], ['<=', '≤'], ['<', '＜'], ['==', '＝']];
+    cmp = `<select class="cs-op" data-ci="${i}" data-cselect="op" title="比较符号">${ops.map(([v, t]) => `<option value="${esc(v)}" ${c.op === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <input type="number" class="cs-num cs-val" step="any" data-ci="${i}" data-ck="value" value="${esc(c.value != null ? c.value : '')}" placeholder="阈值">
+      <span class="cs-unit">${esc(meta.unit || '')}</span>`;
+  }
+  return `<div class="cs-cond ${c.not ? 'negated' : ''}" data-row="${i}">
+      <span class="cs-cond-idx">${i + 1}</span>
+      <div class="cs-cond-line">
+        <select class="cs-type" data-ci="${i}" data-cselect="type" title="选择指标">${customTypeOptions(c.type)}</select>
+        ${params}${cmp}
+        <label class="cs-not" title="对这个条件取反"><input type="checkbox" data-ci="${i}" data-cnot="1" ${c.not ? 'checked' : ''}><span>取反</span></label>
+      </div>
+      <div class="cs-cond-tools">
+        <button type="button" class="cs-ico-btn" title="上移" data-action="custom-move" data-ci="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" class="cs-ico-btn" title="下移" data-action="custom-move" data-ci="${i}" data-dir="1" ${i === total - 1 ? 'disabled' : ''}>↓</button>
+        <button type="button" class="cs-ico-btn danger" title="删除条件" data-action="custom-cond-del" data-ci="${i}">✕</button>
+      </div>
+    </div>`;
+}
+function customTestHTML() {
+  const t = state.customTest;
+  if (!t) return '';
+  if (t.error) return `<div class="cs-test-card err"><b>试跑失败</b><span>${esc(t.error)}</span></div>`;
+  const matches = t.matches || [];
+  return `<div class="cs-test-card">
+      <div class="cs-test-head">
+        <b>试跑结果</b>
+        <span class="pill ${t.count ? 'red' : ''}">命中 ${fmtInt(t.count)} 只</span>
+        <span class="cs-test-meta">数据日 ${esc(t.latest_date || '—')} · 全市场 ${fmtInt(t.symbols_total || 0)} 只 · 耗时 ${Number(t.elapsed_sec || 0).toFixed(2)}s</span>
+      </div>
+      ${matches.length ? `<div class="cs-test-matches">${matches.map((m) => `<span class="cs-match"><code>${esc(m.symbol)}</code>${esc(m.name || '')}</span>`).join('')}</div>` : '<div class="cs-test-empty">没有股票满足当前条件，试着放宽阈值或调整组合方式。</div>'}
+      ${t.count > matches.length ? `<div class="hint">仅展示前 ${matches.length} 只</div>` : ''}
+    </div>`;
+}
+function renderCustom() {
+  if (state.page !== 'custom') return;
+  const view = $('#view');
+  const draft = state.customDraft;
+  if (!draft) { view.innerHTML = loadingHTML('加载我的策略…'); return; }
+  const list = state.customList || [];
+  const saved = !!draft.id;
+  const listHtml = list.length ? list.map((item) => {
+    const active = draft.id === item.id;
+    const on = item.enabled !== false;
+    return `<div class="cs-item ${active ? 'active' : ''}" data-action="custom-edit" data-id="${esc(item.id)}">
+        <div class="cs-item-top">
+          <span class="cs-item-name" title="${esc(item.name)}">${esc(item.name)}</span>
+          <label class="switch light cs-switch" title="${on ? '已启用：参与选股' : '已停用：不参与选股'}"><input type="checkbox" data-custom-enable="${esc(item.id)}" ${on ? 'checked' : ''}><span class="track"></span></label>
+        </div>
+        <div class="cs-item-sum">${esc(item.summary || '')}</div>
+        <div class="cs-item-foot"><span class="pill ${on ? 'green' : ''}">${on ? '已启用' : '已停用'}</span><span class="cs-item-date">${esc((item.updated_at || '').slice(5, 16))}</span></div>
+      </div>`;
+  }).join('') : '<div class="cs-empty">还没有自定义策略<br>点击「＋ 新建」开始组合条件</div>';
+  const condsHtml = (draft.conditions || []).map((c, i) => customCondRowHTML(c, i, draft.conditions.length)).join('');
+  const clean = saved && !state.customDirty;
+  const dirtyPill = clean ? '<span class="pill green" id="csDirtyPill">已保存</span>' : '<span class="pill amber" id="csDirtyPill">未保存</span>';
+  const importModal = state.customShowImport ? `<div class="cs-modal-mask">
+      <div class="cs-modal card" role="dialog" aria-modal="true">
+        <div class="cs-modal-head"><div class="card-title">导入策略</div><button class="btn btn-secondary btn-sm" data-action="custom-import-close">关闭</button></div>
+        <div class="cs-modal-body">
+          <div class="hint" style="margin-top:0">选择别人导出的 JSON 文件，或把 JSON 内容粘贴到下方。同名策略会自动改名，不会覆盖已有策略。</div>
+          <div class="cs-import-file"><input type="file" id="csImportFile" accept=".json,application/json"><span class="cs-import-file-hint">支持批量导入（一次最多 200 个）</span></div>
+          <textarea class="cs-import-text" id="csImportText" placeholder='{"app":"Sequoia-X","kind":"custom_strategies","strategies":[...]}' spellcheck="false">${esc(state.customImportText || '')}</textarea>
+          ${state.customImportError ? `<div class="cs-import-err">${esc(state.customImportError)}</div>` : ''}
+        </div>
+        <div class="cs-modal-foot">
+          <button class="btn btn-secondary" data-action="custom-import-close">取消</button>
+          <button class="btn btn-primary" data-action="custom-import-submit">导入</button>
+        </div>
+      </div>
+    </div>` : '';
+  view.innerHTML = `<div class="inner cs-page">
+    <div class="cs-layout">
+      <aside class="cs-side">
+        <div class="cs-side-head">
+          <div class="cs-side-title">策略列表 <span class="sub">${list.length} 个</span></div>
+          <button class="btn btn-primary btn-sm" data-action="custom-new">＋ 新建</button>
+        </div>
+        <div class="cs-side-actions">
+          <button class="btn btn-secondary btn-sm" data-action="custom-import-open">导入策略</button>
+          <button class="btn btn-secondary btn-sm" data-action="custom-export-all" ${list.length ? '' : 'disabled'}>导出全部</button>
+        </div>
+        <div class="cs-list">${listHtml}</div>
+        <div class="cs-side-note">启用的策略会和内置策略一起参与「执行选股」，结果进入选股结果、历史记录和飞书推送。</div>
+      </aside>
+      <section class="cs-main">
+        <div class="card cs-editor">
+          <div class="cs-editor-head">
+            <div>
+              <div class="cs-editor-title">${saved ? '编辑策略' : '新建策略'} ${dirtyPill}</div>
+              <div class="cs-editor-sub">自由组合条件，保存后随时调整；可以把策略导出成 JSON 分享给别人，也可以导入别人的策略。</div>
+            </div>
+            <div class="cs-head-actions">
+              ${saved ? `<button class="btn btn-secondary btn-sm" data-action="custom-export-one">${ICONS.download}导出当前</button>` : ''}
+              ${saved ? '<button class="btn btn-danger-ghost btn-sm" data-action="custom-delete">删除</button>' : ''}
+            </div>
+          </div>
+          <div class="cs-editor-body">
+            <div class="cs-row2">
+              <div class="cs-field"><label>策略名称 <span>最多 24 个字</span></label><input class="input cs-input" id="csName" maxlength="24" placeholder="例如：放量突破20日线" value="${esc(draft.name || '')}" autocomplete="off"></div>
+              <div class="cs-field"><label>备注说明 <span>选填，显示在选股原因和推送中</span></label><input class="input cs-input" id="csDesc" maxlength="200" placeholder="例如：放量突破，适合短线跟踪" value="${esc(draft.description || '')}" autocomplete="off"></div>
+            </div>
+            <div class="cs-logic-row">
+              <span class="cs-label">条件组合方式</span>
+              <div class="cs-seg">
+                <button type="button" class="cs-seg-btn ${draft.logic !== 'OR' ? 'active' : ''}" data-action="custom-logic" data-logic="AND">全部满足 <b>且</b></button>
+                <button type="button" class="cs-seg-btn ${draft.logic === 'OR' ? 'active' : ''}" data-action="custom-logic" data-logic="OR">任一满足 <b>或</b></button>
+              </div>
+              <span class="cs-logic-hint">${draft.logic === 'OR' ? '任一条件满足即入选' : '所有条件同时满足才入选'}</span>
+            </div>
+            <div class="cs-conds">${condsHtml || '<div class="cs-empty">还没有条件，请从下方添加</div>'}</div>
+            <div class="cs-add-row">
+              <select class="cs-add-select" id="csAddCond" ${draft.conditions.length >= CUSTOM_MAX_CONDS ? 'disabled' : ''}>
+                <option value="">＋ 添加条件…</option>
+                ${customTypeOptions('')}
+              </select>
+              <span class="cs-add-hint">当前 ${draft.conditions.length} 个条件，最多 ${CUSTOM_MAX_CONDS} 个</span>
+            </div>
+            <div class="cs-summary-box">
+              <div class="cs-summary-label">策略摘要</div>
+              <div class="cs-summary-text" id="csSummary">${esc(customSummaryOf(draft))}</div>
+            </div>
+            <div id="csTestSlot">${customTestHTML()}</div>
+          </div>
+          <div class="cs-editor-foot">
+            <div class="cs-foot-left">
+              <button class="btn btn-secondary" data-action="custom-test" ${state.customTestLoading ? 'disabled' : ''}>${state.customTestLoading ? '<span class="spinner dark"></span>试跑中…' : ICONS.play + '试跑匹配'}</button>
+              <span class="cs-foot-hint">试跑不会保存策略，按最新行情数据计算命中股票</span>
+            </div>
+            <div class="cs-foot-right">
+              ${saved ? '<button class="btn btn-secondary" data-action="custom-copy">另存为副本</button>' : ''}
+              <button class="btn btn-primary" data-action="custom-save" ${state.customSaving ? 'disabled' : ''}>${state.customSaving ? '保存中…' : '保存策略'}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+    ${importModal}
+  </div>`;
+}
+function updateCustomSummary() {
+  const el = document.getElementById('csSummary');
+  if (el && state.customDraft) el.textContent = customSummaryOf(state.customDraft);
+}
+function updateCustomDirtyUI() {
+  const pill = document.getElementById('csDirtyPill');
+  if (!pill) return;
+  const clean = !!(state.customDraft && state.customDraft.id && !state.customDirty);
+  pill.textContent = clean ? '已保存' : '未保存';
+  pill.className = 'pill ' + (clean ? 'green' : 'amber');
+}
+function customConfirmDiscard() {
+  if (!state.customDirty) return true;
+  return window.confirm('当前策略有未保存的修改，确定放弃这些修改吗？');
+}
+function loadCustomIntoDraft(id, skipConfirm) {
+  if (!skipConfirm && !customConfirmDiscard()) return false;
+  const item = (state.customList || []).find((x) => x.id === id);
+  if (!item) return false;
+  state.customDraft = draftFromItem(item);
+  state.customTest = null;
+  state.customDirty = false;
+  return true;
+}
+async function refreshStrategiesMeta() {
+  try {
+    const st = await api('/api/strategies');
+    if (st && Array.isArray(st.strategies)) state.strategies = st.strategies;
+  } catch (e) { /* 保持旧数据 */ }
+}
+async function enterCustom() {
+  const view = $('#view');
+  if (!state.customCatalog.length || !state.customDraft) view.innerHTML = loadingHTML('加载我的策略…');
+  try {
+    const [cd, st] = await Promise.all([api('/api/custom_strategies'), api('/api/strategies')]);
+    state.customCatalog = cd.catalog || [];
+    state.customList = cd.strategies || [];
+    if (st && Array.isArray(st.strategies)) state.strategies = st.strategies;
+  } catch (e) {
+    view.innerHTML = errorHTML('加载我的策略失败：' + e.message);
+    return;
+  }
+  if (!state.customDraft) {
+    if (state.customList.length) loadCustomIntoDraft(state.customList[0].id, true);
+    else state.customDraft = emptyCustomDraft();
+  } else if (state.customDraft.id && !state.customDirty) {
+    const fresh = state.customList.find((x) => x.id === state.customDraft.id);
+    if (fresh) state.customDraft = draftFromItem(fresh);
+    else if (state.customList.length) loadCustomIntoDraft(state.customList[0].id, true);
+    else state.customDraft = emptyCustomDraft();
+  }
+  renderCustom();
+}
+function customPayload() {
+  const d = state.customDraft;
+  const out = {
+    name: (d.name || '').trim(),
+    description: (d.description || '').trim(),
+    logic: d.logic,
+    conditions: [],
+    enabled: d.enabled !== false,
+  };
+  if (d.id) out.id = d.id;
+  (d.conditions || []).forEach((c) => {
+    const meta = customMetaOf(c.type) || {};
+    const nc = { type: c.type, not: !!c.not };
+    (meta.params || []).forEach((p) => { nc[p.key] = Number(c[p.key]); });
+    if (meta.kind === 'numeric') { nc.op = c.op || '>='; nc.value = Number(c.value); }
+    out.conditions.push(nc);
+  });
+  return out;
+}
+function validateCustomDraft() {
+  const d = state.customDraft;
+  if (!d) return '尚未创建策略';
+  const name = (d.name || '').trim();
+  if (!name) return '请填写策略名称';
+  if (name.length > 24) return '策略名称不能超过 24 个字';
+  if (!d.conditions || !d.conditions.length) return '至少需要添加一个条件';
+  if (d.conditions.length > CUSTOM_MAX_CONDS) return `条件数量不能超过 ${CUSTOM_MAX_CONDS} 个`;
+  for (let i = 0; i < d.conditions.length; i++) {
+    const c = d.conditions[i];
+    const meta = customMetaOf(c.type);
+    if (!meta) return `第 ${i + 1} 个条件类型不支持`;
+    for (const p of meta.params || []) {
+      const raw = c[p.key];
+      if (raw === '' || raw == null || !isFinite(Number(raw))) return `第 ${i + 1} 个条件的「${p.label}」必须填写数字`;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < p.min || n > p.max) return `第 ${i + 1} 个条件的「${p.label}」需填写 ${p.min}~${p.max} 之间的整数`;
+    }
+    if ((c.type === 'ma_spread' || c.type === 'ma_golden_cross') && Number(c.short) >= Number(c.long)) return `第 ${i + 1} 个条件的短均线必须小于长均线`;
+    if (meta.kind === 'numeric') {
+      const raw = c.value;
+      if (raw === '' || raw == null || !isFinite(Number(raw))) return `第 ${i + 1} 个条件的阈值必须填写数字`;
+      if (Math.abs(Number(raw)) > 1e12) return `第 ${i + 1} 个条件的阈值超出范围`;
+    }
+  }
+  return '';
+}
+async function runCustomTest() {
+  if (state.customTestLoading) return;
+  const err = validateCustomDraft();
+  if (err) { toast(err, 'warn'); return; }
+  state.customTestLoading = true;
+  state.customTest = null;
+  renderCustom();
+  try {
+    const res = await api('/api/custom_strategies/test', { method: 'POST', body: JSON.stringify({ strategy: customPayload() }) });
+    state.customTest = res;
+  } catch (e) {
+    state.customTest = { error: e.message };
+  }
+  state.customTestLoading = false;
+  if (state.page === 'custom') {
+    renderCustom();
+    const slot = document.getElementById('csTestSlot');
+    if (slot && slot.scrollIntoView) slot.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+}
+async function saveCustomDraft() {
+  if (state.customSaving) return;
+  const err = validateCustomDraft();
+  if (err) { toast(err, 'warn'); return; }
+  state.customSaving = true;
+  renderCustom();
+  try {
+    const res = await api('/api/custom_strategies/save', { method: 'POST', body: JSON.stringify({ strategy: customPayload() }) });
+    state.customList = res.strategies || [];
+    state.customDraft = draftFromItem(res.strategy || {});
+    state.customDirty = false;
+    state.customTest = null;
+    await refreshStrategiesMeta();
+    toast('策略已保存，启用后将参与选股', 'ok');
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+  }
+  state.customSaving = false;
+  renderCustom();
+}
+async function deleteCustomDraft() {
+  const d = state.customDraft;
+  if (!d || !d.id) return;
+  if (!window.confirm(`确定删除策略「${d.name}」吗？删除后不可恢复。`)) return;
+  try {
+    const res = await api('/api/custom_strategies/delete', { method: 'POST', body: JSON.stringify({ id: d.id }) });
+    state.customList = res.strategies || [];
+    state.customDirty = false;
+    state.customTest = null;
+    if (state.customList.length) loadCustomIntoDraft(state.customList[0].id, true);
+    else state.customDraft = emptyCustomDraft();
+    await refreshStrategiesMeta();
+    toast('策略已删除', 'ok');
+  } catch (e) {
+    toast('删除失败：' + e.message, 'err');
+  }
+  renderCustom();
+}
+async function toggleCustomStrategy(id, enabled) {
+  try {
+    const res = await api('/api/custom_strategies/toggle', { method: 'POST', body: JSON.stringify({ id, enabled: !!enabled }) });
+    state.customList = res.strategies || [];
+    if (state.customDraft && state.customDraft.id === id) state.customDraft.enabled = !!enabled;
+    await refreshStrategiesMeta();
+    toast(enabled ? '已启用，将参与选股' : '已停用，不再参与选股', 'ok');
+  } catch (e) {
+    toast('设置失败：' + e.message, 'err');
+  }
+  renderCustom();
+}
+async function submitCustomImport() {
+  const ta = document.getElementById('csImportText');
+  const text = ((ta && ta.value) || '').trim();
+  state.customImportText = text;
+  if (!text) {
+    state.customImportError = '请粘贴 JSON 内容或选择策略文件';
+    renderCustom();
+    return;
+  }
+  try {
+    const res = await api('/api/custom_strategies/import', { method: 'POST', body: JSON.stringify({ data: text }) });
+    state.customList = res.strategies || [];
+    state.customShowImport = false;
+    state.customImportText = '';
+    state.customImportError = '';
+    await refreshStrategiesMeta();
+    if (res.added) {
+      const newest = state.customList[state.customList.length - 1];
+      if (newest) loadCustomIntoDraft(newest.id, true);
+    }
+    const errs = res.errors || [];
+    if (errs.length) toast(`成功导入 ${res.added} 个策略，${errs.length} 个失败：${errs[0]}`, 'warn');
+    else toast(`成功导入 ${res.added} 个策略`, 'ok');
+  } catch (e) {
+    state.customImportError = e.message;
+  }
+  renderCustom();
+}
+async function exportCustomStrategies(id) {
+  try {
+    const res = await api('/api/custom_strategies/export', { method: 'POST', body: JSON.stringify({ id: id || '' }) });
+    const data = res.data || {};
+    try {
+      const text = JSON.stringify(data, null, 2);
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+      const one = id && data.strategies && data.strategies[0];
+      a.href = url;
+      a.download = one ? `自定义策略_${one.name}_${stamp}.json` : `自定义策略_全部_${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    } catch (e) { /* 下载受限时仍提示保存路径 */ }
+    toast(`已导出 ${res.count} 个策略，文件保存在：${res.path}`, 'ok');
+  } catch (e) {
+    toast('导出失败：' + e.message, 'err');
+  }
+}
+
 // ── 历史记录页 ──
 async function enterHistory() {
   const view = $('#view');
@@ -1069,7 +1522,7 @@ function renderSettings() {
       <div class="card-body">
         <div style="font-size:13px;font-weight:700;margin-bottom:10px">策略清单（${strategies.length} 个）</div>
         <div class="strategy-list">${stratHtml}</div>
-        <div class="hint" style="margin-top:14px">所有策略严格按代码原条件执行；统计与回测为历史数据复盘，不构成投资建议，历史规律不代表未来收益。</div>
+        <div class="hint" style="margin-top:14px">内置策略按代码原条件执行；自定义策略按「我的策略」中配置的条件执行。统计与回测为历史数据复盘，不构成投资建议，历史规律不代表未来收益。</div>
       </div>
     </div>
   </div></div>`;
@@ -1238,6 +1691,102 @@ async function handleAction(action, el) {
       renderSettings();
       break;
     }
+    case 'custom-new': {
+      if (!customConfirmDiscard()) break;
+      state.customDraft = emptyCustomDraft();
+      state.customDirty = false;
+      state.customTest = null;
+      renderCustom();
+      {
+        const input = document.getElementById('csName');
+        if (input) input.focus();
+      }
+      break;
+    }
+    case 'custom-edit': {
+      const id = el.dataset.id || '';
+      if (!id || (state.customDraft && state.customDraft.id === id)) break;
+      if (!customConfirmDiscard()) break;
+      if (loadCustomIntoDraft(id, true)) renderCustom();
+      break;
+    }
+    case 'custom-logic': {
+      if (!state.customDraft) break;
+      const lg = el.dataset.logic === 'OR' ? 'OR' : 'AND';
+      if (state.customDraft.logic === lg) break;
+      state.customDraft.logic = lg;
+      state.customDirty = true;
+      state.customTest = null;
+      renderCustom();
+      break;
+    }
+    case 'custom-move': {
+      if (!state.customDraft) break;
+      const arr = state.customDraft.conditions || [];
+      const i = parseInt(el.dataset.ci, 10);
+      const j = i + parseInt(el.dataset.dir, 10);
+      if (isNaN(i) || j < 0 || j >= arr.length) break;
+      const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+      state.customDirty = true;
+      state.customTest = null;
+      renderCustom();
+      break;
+    }
+    case 'custom-cond-del': {
+      if (!state.customDraft) break;
+      const arr = state.customDraft.conditions || [];
+      const i = parseInt(el.dataset.ci, 10);
+      if (isNaN(i) || !arr[i]) break;
+      if (arr.length <= 1) { toast('至少保留一个条件', 'warn'); break; }
+      arr.splice(i, 1);
+      state.customDirty = true;
+      state.customTest = null;
+      renderCustom();
+      break;
+    }
+    case 'custom-test':
+      await runCustomTest();
+      break;
+    case 'custom-save':
+      await saveCustomDraft();
+      break;
+    case 'custom-copy': {
+      if (!state.customDraft) break;
+      const d = customClone(state.customDraft);
+      d.id = '';
+      let name = ((d.name || '自定义策略').trim() + ' 副本');
+      if (name.length > 24) name = name.slice(0, 24);
+      d.name = name;
+      state.customDraft = d;
+      state.customDirty = true;
+      state.customTest = null;
+      toast('已复制为副本，修改后保存即可', 'ok');
+      renderCustom();
+      break;
+    }
+    case 'custom-delete':
+      await deleteCustomDraft();
+      break;
+    case 'custom-export-one':
+      if (state.customDraft && state.customDraft.id) await exportCustomStrategies(state.customDraft.id);
+      break;
+    case 'custom-export-all':
+      await exportCustomStrategies('');
+      break;
+    case 'custom-import-open':
+      state.customShowImport = true;
+      state.customImportText = '';
+      state.customImportError = '';
+      renderCustom();
+      break;
+    case 'custom-import-close':
+      state.customShowImport = false;
+      state.customImportError = '';
+      renderCustom();
+      break;
+    case 'custom-import-submit':
+      await submitCustomImport();
+      break;
     default:
       break;
   }
@@ -1246,6 +1795,15 @@ async function handleAction(action, el) {
 // ── 事件绑定与初始化 ──
 function bindEvents() {
   document.addEventListener('click', async (ev) => {
+    if (ev.target.closest && ev.target.closest('.cs-switch')) return;
+    if (ev.target.classList && ev.target.classList.contains('cs-modal-mask')) {
+      if (state.page === 'custom' && state.customShowImport) {
+        state.customShowImport = false;
+        state.customImportError = '';
+        renderCustom();
+      }
+      return;
+    }
     const nav = ev.target.closest('.nav-item');
     if (nav) { await navigate(nav.dataset.page); return; }
     const el = ev.target.closest('[data-action]');
@@ -1276,6 +1834,64 @@ function bindEvents() {
         state.lhbFocus = '';
         await enterLhb();
       }
+    } else if (t && t.dataset && t.dataset.customEnable) {
+      await toggleCustomStrategy(t.dataset.customEnable, !!t.checked);
+    } else if (t && t.id === 'csAddCond') {
+      const type = t.value || '';
+      if (!type || !state.customDraft) return;
+      if (state.customDraft.conditions.length >= CUSTOM_MAX_CONDS) {
+        toast(`最多添加 ${CUSTOM_MAX_CONDS} 个条件`, 'warn');
+        renderCustom();
+        return;
+      }
+      const meta = customMetaOf(type);
+      if (!meta) return;
+      state.customDraft.conditions.push(customCondDefaults(meta));
+      state.customDirty = true;
+      state.customTest = null;
+      renderCustom();
+    } else if (t && t.dataset && t.dataset.cselect === 'type') {
+      const i = parseInt(t.dataset.ci, 10);
+      const meta = customMetaOf(t.value);
+      const c = state.customDraft && state.customDraft.conditions[i];
+      if (!meta || !c) return;
+      state.customDraft.conditions[i] = customCondDefaults(meta);
+      state.customDirty = true;
+      state.customTest = null;
+      renderCustom();
+    } else if (t && t.dataset && t.dataset.cselect === 'op') {
+      const i = parseInt(t.dataset.ci, 10);
+      const c = state.customDraft && state.customDraft.conditions[i];
+      if (!c) return;
+      c.op = t.value;
+      state.customDirty = true;
+      state.customTest = null;
+      updateCustomSummary();
+      updateCustomDirtyUI();
+    } else if (t && t.dataset && t.dataset.cnot) {
+      const i = parseInt(t.dataset.ci, 10);
+      const c = state.customDraft && state.customDraft.conditions[i];
+      if (!c) return;
+      c.not = !!t.checked;
+      state.customDirty = true;
+      state.customTest = null;
+      const row = t.closest('.cs-cond');
+      if (row) row.classList.toggle('negated', c.not);
+      updateCustomSummary();
+      updateCustomDirtyUI();
+    } else if (t && t.id === 'csImportFile') {
+      const f = t.files && t.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        state.customImportText = String(reader.result || '');
+        const ta = document.getElementById('csImportText');
+        if (ta) ta.value = state.customImportText;
+        state.customImportError = '';
+        const errEl = document.querySelector('.cs-import-err');
+        if (errEl) errEl.remove();
+      };
+      reader.readAsText(f, 'utf-8');
     }
   });
 
@@ -1287,10 +1903,38 @@ function bindEvents() {
     } else if (t && t.id === 'lhbSearch') {
       state.lhbQuery = t.value || '';
       applyLhbFilter();
+    } else if (t && t.id === 'csName') {
+      if (!state.customDraft) return;
+      state.customDraft.name = t.value;
+      state.customDirty = true;
+      updateCustomDirtyUI();
+    } else if (t && t.id === 'csDesc') {
+      if (!state.customDraft) return;
+      state.customDraft.description = t.value;
+      state.customDirty = true;
+      updateCustomDirtyUI();
+    } else if (t && t.dataset && t.dataset.ci != null && t.dataset.ck) {
+      const i = parseInt(t.dataset.ci, 10);
+      const c = state.customDraft && state.customDraft.conditions[i];
+      if (!c) return;
+      c[t.dataset.ck] = t.value;
+      state.customDirty = true;
+      state.customTest = null;
+      updateCustomSummary();
+      updateCustomDirtyUI();
+    } else if (t && t.id === 'csImportText') {
+      state.customImportText = t.value;
+      state.customImportError = '';
     }
   });
 
   document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && state.page === 'custom' && state.customShowImport) {
+      state.customShowImport = false;
+      state.customImportError = '';
+      renderCustom();
+      return;
+    }
     if (ev.key === 'Enter' && ev.target && ev.target.id === 'webhookInput') {
       handleAction('save-webhook', ev.target);
     }

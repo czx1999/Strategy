@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from sequoia_x.app import analytics, custom, lhb, paths, runner, state, updater
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
