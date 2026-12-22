@@ -73,6 +73,54 @@ def _spot_allowed(now: datetime) -> bool:
 _CAL_CACHE: dict[str, Any] = {"dates": None, "max": None, "tried": False}
 
 
+def _ak_fn(ak: Any, *names: str) -> Callable[..., Any] | None:
+    """兼容 akshare 新旧接口名：1.20 起部分函数改名（如 stock_zh_a_spot → stock_zh_a_spot_sina）。"""
+    for name in names:
+        fn = getattr(ak, name, None)
+        if callable(fn):
+            return fn
+    return None
+
+
+def _ak_history_daily(ak: Any, symbol: str, start_date: str, end_date: str, adjust: str) -> Any:
+    fn = getattr(ak, "stock_zh_a_daily", None)
+    if callable(fn):
+        return fn(symbol=symbol, start_date=start_date, end_date=end_date, adjust=adjust)
+    fn = getattr(ak, "stock_zh_a_hist_sina", None)
+    if callable(fn):
+        return fn(
+            symbol=symbol,
+            period="daily",
+            start_date=start_date,
+            end_date=end_date,
+            adjust=adjust,
+        )
+    raise AttributeError("akshare 缺少历史日线接口（stock_zh_a_daily / stock_zh_a_hist_sina）")
+
+
+def _ak_minute(ak: Any, symbol: str, period: str = "1", adjust: str = "") -> Any:
+    fn = _ak_fn(ak, "stock_zh_a_minute", "stock_zh_a_hist_min_sina")
+    if fn is None:
+        raise AttributeError("akshare 缺少分钟线接口（stock_zh_a_minute / stock_zh_a_hist_min_sina）")
+    return fn(symbol=symbol, period=period, adjust=adjust)
+
+
+def _ak_spot(ak: Any) -> Any:
+    fn = _ak_fn(ak, "stock_zh_a_spot", "stock_zh_a_spot_sina")
+    if fn is None:
+        raise AttributeError("akshare 缺少收盘快照接口（stock_zh_a_spot / stock_zh_a_spot_sina）")
+    return fn()
+
+
+def _ak_trade_calendar(ak: Any) -> Any:
+    fn = _ak_fn(ak, "tool_trade_date_hist_sina", "calendar_trade_date_hist_sina")
+    if fn is None:
+        raise AttributeError(
+            "akshare 缺少交易日历接口（tool_trade_date_hist_sina / calendar_trade_date_hist_sina）"
+        )
+    return fn()
+
+
 def _trade_calendar() -> tuple[set[str] | None, str | None]:
     """新浪交易日历（每年更新，含未来日期）；失败返回 (None, None) 并降级。"""
     if not _CAL_CACHE["tried"]:
@@ -81,7 +129,7 @@ def _trade_calendar() -> tuple[set[str] | None, str | None]:
             import akshare as ak
             import pandas as pd
 
-            cal = ak.tool_trade_date_hist_sina()
+            cal = _ak_trade_calendar(ak)
             dates = set(pd.to_datetime(cal["trade_date"]).dt.strftime("%Y-%m-%d"))
             _CAL_CACHE["dates"] = dates
             _CAL_CACHE["max"] = max(dates) if dates else None
@@ -98,8 +146,8 @@ def _probe_history_trading_day(target: str) -> bool | None:
         import pandas as pd
 
         compact = target.replace("-", "")
-        df = ak.stock_zh_a_daily(
-            symbol="sh600519", start_date=compact, end_date=compact, adjust=""
+        df = _ak_history_daily(
+            ak, symbol="sh600519", start_date=compact, end_date=compact, adjust=""
         )
         if df is None or df.empty:
             return False
@@ -275,7 +323,8 @@ def _fetch_history_one(args: tuple) -> tuple[str, list | None, str | None]:
     symbol, target, prev_date, prev_close, min_ratio, max_ratio = args
     for attempt in range(2):
         try:
-            df = ak.stock_zh_a_daily(
+            df = _ak_history_daily(
+                ak,
                 symbol=_sina_prefix(symbol),
                 start_date=prev_date.replace("-", ""),
                 end_date=target.replace("-", ""),
@@ -365,7 +414,7 @@ def _fetch_spot() -> Any:
     last_exc: Exception | None = None
     for attempt in range(3):
         try:
-            df = ak.stock_zh_a_spot()
+            df = _ak_spot(ak)
             if df is not None and not df.empty:
                 return df
         except Exception as exc:  # pragma: no cover
@@ -513,7 +562,7 @@ def _minute_fill(db: str | Path, target: str, emit: Emit, limit: int = 40) -> in
             continue
         base_date, base_close = last_map[sym]
         try:
-            m = ak.stock_zh_a_minute(symbol=_sina_prefix(sym), period="1", adjust="")
+            m = _ak_minute(ak, symbol=_sina_prefix(sym), period="1", adjust="")
             if m is None or m.empty:
                 continue
             m = m.copy()

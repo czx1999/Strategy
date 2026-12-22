@@ -22,9 +22,16 @@ def _selftest() -> int:
     try:
         import akshare as ak
 
-        for fn in ("stock_zh_a_daily", "stock_zh_a_spot", "stock_zh_a_minute", "tool_trade_date_hist_sina"):
-            if not hasattr(ak, fn):
-                errors.append(f"akshare.{fn} missing")
+        # akshare 不同版本接口名有变化（1.20 起部分函数加 _sina 后缀），任一可用即可
+        api_groups = {
+            "日线": ("stock_zh_a_daily", "stock_zh_a_hist_sina"),
+            "快照": ("stock_zh_a_spot", "stock_zh_a_spot_sina"),
+            "分钟线": ("stock_zh_a_minute", "stock_zh_a_hist_min_sina"),
+            "交易日历": ("tool_trade_date_hist_sina", "calendar_trade_date_hist_sina"),
+        }
+        for label, names in api_groups.items():
+            if not any(callable(getattr(ak, n, None)) for n in names):
+                errors.append(f"akshare.{label}接口缺失（尝试过 {'/'.join(names)}）")
         import baostock as bs
 
         if not hasattr(bs, "login"):

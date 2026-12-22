@@ -333,6 +333,59 @@ def test_runner_integrates_custom_strategy(app_data, monkeypatch):
     assert detail2["strategies"] == []
 
 
+def test_akshare_api_adapter_old_and_new_names():
+    """akshare 1.20 起部分接口改名，适配层应同时支持新旧名称。"""
+    from sequoia_x.app import updater
+
+    class OldAk:
+        def stock_zh_a_daily(self, **kw):
+            return ("old_daily", kw["symbol"], kw["adjust"])
+
+        def stock_zh_a_minute(self, **kw):
+            return ("old_min", kw["period"])
+
+        def stock_zh_a_spot(self):
+            return "old_spot"
+
+        def tool_trade_date_hist_sina(self):
+            return "old_cal"
+
+    class NewAk:
+        def stock_zh_a_hist_sina(self, **kw):
+            return ("new_daily", kw["period"], kw["adjust"])
+
+        def stock_zh_a_hist_min_sina(self, **kw):
+            return ("new_min", kw["period"])
+
+        def stock_zh_a_spot_sina(self):
+            return "new_spot"
+
+        def calendar_trade_date_hist_sina(self):
+            return "new_cal"
+
+    assert updater._ak_history_daily(OldAk(), "sh600000", "20260101", "20260102", "hfq") == (
+        "old_daily",
+        "sh600000",
+        "hfq",
+    )
+    assert updater._ak_history_daily(NewAk(), "sh600000", "20260101", "20260102", "hfq") == (
+        "new_daily",
+        "daily",
+        "hfq",
+    )
+    assert updater._ak_minute(OldAk(), "sh600000") == ("old_min", "1")
+    assert updater._ak_minute(NewAk(), "sh600000") == ("new_min", "1")
+    assert updater._ak_spot(OldAk()) == "old_spot"
+    assert updater._ak_spot(NewAk()) == "new_spot"
+    assert updater._ak_trade_calendar(OldAk()) == "old_cal"
+    assert updater._ak_trade_calendar(NewAk()) == "new_cal"
+
+    with pytest.raises(AttributeError):
+        updater._ak_history_daily(object(), "sh600000", "20260101", "20260102", "hfq")
+    with pytest.raises(AttributeError):
+        updater._ak_spot(object())
+
+
 DATABASE = paths.project_root() / "data" / "sequoia_v2.db"
 
 
