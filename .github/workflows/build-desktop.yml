@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             label: macOS arm64
             platform: mac
             artifact: Sequoia-X-macOS-arm64
@@ -76,7 +76,10 @@ jobs:
         run: |
           mkdir -p release
           cp dist/Sequoia-X_*.dmg release/
-          ditto -c -k --sequesterRsrc --keepParent dist/Sequoia-X.app "release/Sequoia-X_1.0.0_macOS_arm64.zip"
+          ARCH="$(uname -m)"
+          [ "$ARCH" = "arm64" ] || ARCH="x86_64"
+          echo "macOS runner arch: $ARCH"
+          ditto -c -k --sequesterRsrc --keepParent dist/Sequoia-X.app "release/Sequoia-X_1.0.0_macOS_${ARCH}.zip"
           ls -lh release
 
       - name: Build Windows app
