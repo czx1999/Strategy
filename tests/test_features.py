@@ -191,6 +191,27 @@ def test_lhb_offline_falls_back_to_cache(app_data, monkeypatch):
 
 # ── 自定义策略 ──
 
+def test_custom_builtin_templates():
+    items = custom.builtin_templates()
+    assert len(items) == 8
+    by_key = {b["key"]: b for b in items}
+    assert by_key["MaVolumeStrategy"]["copyable"] is True
+    assert by_key["MaVolumeStrategy"]["summary"] == "MA5上穿MA20（金叉） 且 量能比（较20日均量） >= 1.5倍"
+    for b in items:
+        if b["copyable"]:
+            assert b["template"] and b["summary"]
+            normalized = custom._normalize({"name": f"{b['label']}（自定义）", **b["template"]})
+            assert normalized["conditions"]
+        else:
+            assert b["template"] is None and b["note"]
+    assert by_key["RpsBreakoutStrategy"]["copyable"] is False
+    assert by_key["PrivatePlacementStrategy"]["copyable"] is False
+    # 修改模板不能影响下一次返回
+    tpl = by_key["TripleVolumeStrategy"]["template"]
+    tpl["conditions"].clear()
+    assert custom.builtin_templates()[6]["template"]["conditions"]
+
+
 def test_custom_crud_roundtrip(app_data):
     assert custom.list_strategies() == []
     item = custom.save_strategy(

@@ -8,7 +8,7 @@
 
 ### macOS
 
-1. 双击打开 `dist/Sequoia-X_1.0.1_arm64.dmg`（Apple 芯片）或对应架构的 dmg。
+1. 双击打开 `dist/Sequoia-X_1.0.2_arm64.dmg`（Apple 芯片）或对应架构的 dmg。
 2. 把 `Sequoia-X` 拖进「应用程序」文件夹。
 3. 首次启动会复制初始行情数据库（约 470MB），只需等待几秒到十几秒。
 4. 如果提示「无法验证开发者」：在「应用程序」里右键点击 `Sequoia-X` → 打开；或到「系统设置 → 隐私与安全性」点击「仍要打开」。也可以在终端执行：
@@ -21,7 +21,7 @@
 
 ### Windows
 
-在 Windows 上构建后会得到 `dist/Sequoia-X_Setup_1.0.1.exe`（Inno Setup 安装包）或免安装的 `dist/Sequoia-X/` 文件夹（双击其中的 `Sequoia-X.exe`）。
+在 Windows 上构建后会得到 `dist/Sequoia-X_Setup_1.0.2.exe`（Inno Setup 安装包）或免安装的 `dist/Sequoia-X/` 文件夹（双击其中的 `Sequoia-X.exe`）。
 
 - 需要系统自带 **Microsoft Edge WebView2 Runtime**（Windows 11 默认已有，Windows 10 一般随 Edge 安装；缺失时到微软官网安装）。
 - 未购买代码签名证书时，SmartScreen 可能提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」。
@@ -34,7 +34,7 @@
 2. **概览 → 今日工作台**：点击「一键更新并选股」。程序会先更新数据库到最近一个已收盘交易日，再依次运行 8 个策略并保存记录；勾选「完成后推送飞书」时自动推汇总卡片和明细卡片。
 3. **选股结果**：查看去重后的股票列表，可按策略筛选、按代码/名称搜索、打开雪球链接、点击「席位」查看该股龙虎榜、导出 CSV。
 4. **龙虎榜**：按日期查看每日上榜个股，展开查看每个榜单的买入前五 / 卖出前五营业部席位（名称、买入、卖出、净额）；支持按代码/名称/营业部搜索，以及查询单只股票近期上榜记录。数据收盘后约 17:00 披露，缓存于本地 `lhb/`。
-5. **我的策略**：自由组合条件（价格涨跌幅、量能、均线趋势、突破位置、K 线形态等），支持 AND/OR、单条件取反、试跑匹配、保存后随时编辑/复制/启停/删除，以及 JSON 导入导出。启用的策略会和内置策略一起参与选股、历史存档与飞书推送。
+5. **我的策略**：左侧同时列出 8 个内置策略（其中 6 个可点「复制」生成一份可自由调整的自定义策略；RPS突破、定增公告依赖排名/公告数据，暂不可复制）。自由组合条件（价格涨跌幅、量能、均线趋势、突破位置、K 线形态等），支持 AND/OR、单条件取反、试跑匹配、保存后随时编辑/复制/启停/删除，以及 JSON 导入导出。启用的策略会和内置策略一起参与选股、历史存档与飞书推送。
 6. **历史记录**：每次选股都会存档，可回看任意一次结果或重新推送飞书。
 7. **策略统计**：7 个技术策略的历史信号回测，支持近 1 月 / 近 3 月 / 近 1 年 / 全部；口径为信号日收盘后选出、t+1 开盘买入，分别持有到 t+1/t+2/t+3/t+4 收盘卖出。
 
@@ -84,7 +84,7 @@ SEQUOIA_SELFTEST=1 .venv/bin/python run_app.py                    # 检查依赖
 bash packaging/build_mac.sh
 ```
 
-脚本依次生成图标、PyInstaller 打包 `.app`、ad-hoc 签名、用 `hdiutil` 生成 `dist/Sequoia-X_1.0.1_<arch>.dmg`。
+脚本依次生成图标、PyInstaller 打包 `.app`、ad-hoc 签名、用 `hdiutil` 生成 `dist/Sequoia-X_1.0.2_<arch>.dmg`。
 
 ### 构建 Windows 安装包
 
@@ -93,7 +93,7 @@ bash packaging/build_mac.sh
 1. 安装 Python 3.10+（勾选 Add python.exe to PATH）。
 2. 在项目根目录双击运行 `packaging\build_windows.bat`（或在命令行执行）。
 3. 脚本会安装依赖、生成图标、用 `packaging\sequoia.spec` 打包出 `dist\Sequoia-X\Sequoia-X.exe`。
-4. 如果本机装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，脚本会自动编译 `packaging\sequoia_setup.iss`，在 `dist\` 下生成 `Sequoia-X_Setup_1.0.1.exe`。
+4. 如果本机装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，脚本会自动编译 `packaging\sequoia_setup.iss`，在 `dist\` 下生成 `Sequoia-X_Setup_1.0.2.exe`。
 
 Windows 打包同样内置种子数据库（约 470MB），所以安装包/目录体积会比较大，这是正常的。
 
@@ -151,10 +151,10 @@ Windows 下在 `dist\Sequoia-X\` 目录执行 `set SEQUOIA_SELFTEST=1 && Sequoia
 ### 触发与产物
 
 - 推送到 `master` / `main`，或在 Actions 页面手动点击 **Run workflow**：仅构建并上传 artifact。
-- 推送 `v` 开头的标签（如 `v1.0.1`）：构建完成后自动创建 GitHub Release 并附上安装包。
+- 推送 `v` 开头的标签（如 `v1.0.2`）：构建完成后自动创建 GitHub Release 并附上安装包。
 - 产物：
-  - macOS：`Sequoia-X_1.0.1_arm64.dmg`、`Sequoia-X_1.0.1_macOS_arm64.zip`
-  - Windows：`Sequoia-X_Setup_1.0.1.exe`、`Sequoia-X_1.0.1_windows_x64_portable.zip`
+  - macOS：`Sequoia-X_1.0.2_arm64.dmg`、`Sequoia-X_1.0.2_macOS_arm64.zip`
+  - Windows：`Sequoia-X_Setup_1.0.2.exe`、`Sequoia-X_1.0.2_windows_x64_portable.zip`
 - 每次构建会先下载种子库并运行 `tests/test_app.py`、`tests/test_strategy.py`、`tests/test_data_engine.py`。
 - 自动构建产物未做 Apple 公证 / Windows 代码签名，首次打开仍需按前面说明手动放行。
 

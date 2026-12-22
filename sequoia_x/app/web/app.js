@@ -56,6 +56,7 @@ const state = {
   lhbFocus: '',
   lhbStock: null,
   customCatalog: [],
+  customBuiltins: [],
   customList: [],
   customDraft: null,
   customDirty: false,
@@ -943,6 +944,39 @@ function customSummaryOf(d) {
   const joiner = d.logic === 'OR' ? ' 或 ' : ' 且 ';
   return (d.conditions || []).map(customDescribeCond).join(joiner) || '尚未添加条件';
 }
+function customUniqueName(base) {
+  const used = new Set((state.customList || []).map((x) => String(x.name || '').toLowerCase()));
+  const root = String(base || '自定义策略').slice(0, 24);
+  if (!used.has(root.toLowerCase())) return root;
+  for (let i = 2; i < 1000; i++) {
+    const suffix = ` ${i}`;
+    const cand = root.slice(0, 24 - suffix.length) + suffix;
+    if (!used.has(cand.toLowerCase())) return cand;
+  }
+  return root;
+}
+function customBuiltinBlockHTML() {
+  const items = state.customBuiltins || [];
+  if (!items.length) return '';
+  const rows = items.map((b) => {
+    const dot = `dot-s${(Number(b.color) || 0) % 8}`;
+    const action = b.copyable
+      ? `<button type="button" class="btn btn-secondary btn-sm cs-bi-btn" data-action="custom-from-builtin" data-key="${esc(b.key)}" title="复制为可自由调整的自定义策略">复制</button>`
+      : `<span class="cs-bi-lock" title="${esc(b.note || '暂不支持复制')}">不可复制</span>`;
+    return `<div class="cs-bi">
+        <span class="cs-bi-dot ${dot}"></span>
+        <div class="cs-bi-main">
+          <div class="cs-bi-name" title="${esc(b.reason || b.label)}">${esc(b.label)}</div>
+          <div class="cs-bi-sub">${esc(b.short_reason || '')}</div>
+        </div>
+        ${action}
+      </div>`;
+  }).join('');
+  return `<div class="cs-builtin-block">
+      <div class="cs-side-title cs-builtin-title">内置策略 <span class="sub">${items.length} 个 · 点「复制」可调整</span></div>
+      <div class="cs-builtins">${rows}</div>
+    </div>`;
+}
 function customTypeOptions(selected) {
   const groups = {};
   (state.customCatalog || []).forEach((m) => {
@@ -1014,7 +1048,7 @@ function renderCustom() {
         <div class="cs-item-sum">${esc(item.summary || '')}</div>
         <div class="cs-item-foot"><span class="pill ${on ? 'green' : ''}">${on ? '已启用' : '已停用'}</span><span class="cs-item-date">${esc((item.updated_at || '').slice(5, 16))}</span></div>
       </div>`;
-  }).join('') : '<div class="cs-empty">还没有自定义策略<br>点击「＋ 新建」开始组合条件</div>';
+  }).join('') : '<div class="cs-empty">还没有自定义策略<br>点「＋ 新建」组合条件，或从下方内置策略点「复制」</div>';
   const condsHtml = (draft.conditions || []).map((c, i) => customCondRowHTML(c, i, draft.conditions.length)).join('');
   const clean = saved && !state.customDirty;
   const dirtyPill = clean ? '<span class="pill green" id="csDirtyPill">已保存</span>' : '<span class="pill amber" id="csDirtyPill">未保存</span>';
@@ -1037,7 +1071,7 @@ function renderCustom() {
     <div class="cs-layout">
       <aside class="cs-side">
         <div class="cs-side-head">
-          <div class="cs-side-title">策略列表 <span class="sub">${list.length} 个</span></div>
+          <div class="cs-side-title">自定义策略 <span class="sub">${list.length} 个</span></div>
           <button class="btn btn-primary btn-sm" data-action="custom-new">＋ 新建</button>
         </div>
         <div class="cs-side-actions">
@@ -1045,7 +1079,8 @@ function renderCustom() {
           <button class="btn btn-secondary btn-sm" data-action="custom-export-all" ${list.length ? '' : 'disabled'}>导出全部</button>
         </div>
         <div class="cs-list">${listHtml}</div>
-        <div class="cs-side-note">启用的策略会和内置策略一起参与「执行选股」，结果进入选股结果、历史记录和飞书推送。</div>
+        ${customBuiltinBlockHTML()}
+        <div class="cs-side-note">内置策略由程序固定执行，不能直接修改；点内置策略的「复制」会生成一份可自由调整的自定义策略。启用的自定义策略会和内置策略一起参与「执行选股」，结果进入选股结果、历史记录和飞书推送。</div>
       </aside>
       <section class="cs-main">
         <div class="card cs-editor">
@@ -1138,6 +1173,7 @@ async function enterCustom() {
   try {
     const [cd, st] = await Promise.all([api('/api/custom_strategies'), api('/api/strategies')]);
     state.customCatalog = cd.catalog || [];
+    state.customBuiltins = cd.builtins || [];
     state.customList = cd.strategies || [];
     if (st && Array.isArray(st.strategies)) state.strategies = st.strategies;
   } catch (e) {
@@ -1700,6 +1736,34 @@ async function handleAction(action, el) {
       {
         const input = document.getElementById('csName');
         if (input) input.focus();
+      }
+      break;
+    }
+    case 'custom-from-builtin': {
+      const key = el.dataset.key || '';
+      const b = (state.customBuiltins || []).find((x) => x.key === key);
+      if (!b) break;
+      if (!b.copyable || !b.template) {
+        toast(b.note || '该内置策略暂不支持复制为自定义策略', 'warn');
+        break;
+      }
+      if (!customConfirmDiscard()) break;
+      const tpl = customClone(b.template);
+      state.customDraft = {
+        id: '',
+        name: customUniqueName(`${b.label}（自定义）`),
+        description: b.reason || '',
+        logic: tpl.logic === 'OR' ? 'OR' : 'AND',
+        conditions: tpl.conditions || [],
+        enabled: true,
+      };
+      state.customDirty = true;
+      state.customTest = null;
+      renderCustom();
+      toast(`已根据内置策略「${b.label}」生成草稿，可调整条件后保存`, 'ok');
+      {
+        const main = document.querySelector('.cs-main');
+        if (main && main.scrollIntoView) main.scrollIntoView({ block: 'start', behavior: 'smooth' });
       }
       break;
     }

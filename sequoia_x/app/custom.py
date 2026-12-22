@@ -455,6 +455,144 @@ def summary_of(strategy: dict[str, Any]) -> str:
     return joiner.join(describe_condition(c) for c in strategy.get("conditions", []))
 
 
+# 内置策略只读清单：前端在「我的策略」中展示，支持把内置逻辑复制为一份可调整的自定义策略。
+# template 为 None 表示该策略依赖横截面排名或公告数据源，无法用行情条件积木表达。
+_BUILTIN_DEFS: list[dict[str, Any]] = [
+    {
+        "key": "MaVolumeStrategy",
+        "label": "均线放量",
+        "short_reason": "均线金叉+放量",
+        "reason": "5日均线上穿20日均线；成交量超过20日均量1.5倍",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "ma_golden_cross", "short": 5, "long": 20, "not": False},
+                {"type": "vol_vs_ma", "period": 20, "op": ">=", "value": 1.5, "not": False},
+            ],
+        },
+        "note": "条件积木按“昨日短均线≤长均线、今日上穿”判断，与原策略基本一致。",
+    },
+    {
+        "key": "TurtleTradeStrategy",
+        "label": "海龟突破",
+        "short_reason": "突破20日高+成交过亿",
+        "reason": "突破前20日最高价；成交额超过1亿元；收阳且上涨",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "close_vs_high", "period": 20, "op": ">", "value": 0, "not": False},
+                {"type": "turnover_yi", "op": ">=", "value": 1, "not": False},
+                {"type": "bullish", "not": False},
+                {"type": "pct_change", "days": 1, "op": ">", "value": 0, "not": False},
+            ],
+        },
+        "note": "复制后条件与原策略一致（收盘价突破前20日最高、成交额过亿、收阳且真涨）。",
+    },
+    {
+        "key": "HighTightFlagStrategy",
+        "label": "高窄旗形",
+        "short_reason": "高窄旗形+缩量",
+        "reason": "40日区间涨幅超60%；近10日振幅低于15%；今日缩量至20日均量0.6倍以下",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "pct_change", "days": 40, "op": ">=", "value": 60, "not": False},
+                {"type": "range_pct", "period": 10, "op": "<", "value": 15, "not": False},
+                {"type": "vol_vs_ma", "period": 20, "op": "<=", "value": 0.6, "not": False},
+            ],
+        },
+        "note": "近似模板：原策略用“40日最高/最低>1.6”和“近10日最低不低于40日最高80%”，条件积木暂无这两个指标，已用40日涨幅近似，可自行调整。",
+    },
+    {
+        "key": "LimitUpShakeoutStrategy",
+        "label": "涨停洗盘",
+        "short_reason": "涨停后放量洗盘",
+        "reason": "昨日涨停；今日放量收阴但未跌破昨收",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "prev_limit_up", "not": False},
+                {"type": "bearish", "not": False},
+                {"type": "volume_ratio", "op": ">=", "value": 2, "not": False},
+                {"type": "support_hold", "not": False},
+            ],
+        },
+        "note": "复制后条件与原策略基本一致（量比阈值按≥2处理）。",
+    },
+    {
+        "key": "UptrendLimitDownStrategy",
+        "label": "上升趋势跌停",
+        "short_reason": "上升趋势+放量跌停",
+        "reason": "20日均线高于60日均线；今日放量跌停",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "ma_spread", "short": 20, "long": 60, "op": ">=", "value": 0, "not": False},
+                {"type": "limit_down", "not": False},
+                {"type": "vol_vs_ma", "period": 20, "op": ">=", "value": 2, "not": False},
+            ],
+        },
+        "note": "复制后条件与原策略基本一致；“跌停”按板块涨跌停幅度判断。",
+    },
+    {
+        "key": "RpsBreakoutStrategy",
+        "label": "RPS突破",
+        "short_reason": "120日强势+接近前高",
+        "reason": "120日涨幅位于全市场前10%；收盘距120日高点不超过10%",
+        "template": None,
+        "note": "RPS 是横截面排名指标（120日涨幅全市场前10%），条件积木暂不支持，无法复制为自定义策略。",
+    },
+    {
+        "key": "TripleVolumeStrategy",
+        "label": "三倍量",
+        "short_reason": "三倍量+收阳上涨",
+        "reason": "今日成交量达昨日3倍；收阳且收盘高于昨收",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "volume_ratio", "op": ">=", "value": 3, "not": False},
+                {"type": "bullish", "not": False},
+                {"type": "pct_change", "days": 1, "op": ">", "value": 0, "not": False},
+            ],
+        },
+        "note": "复制后条件与原策略一致。",
+    },
+    {
+        "key": "PrivatePlacementStrategy",
+        "label": "定增公告",
+        "short_reason": "近期定增",
+        "reason": "近期存在定增公告",
+        "template": None,
+        "note": "定增公告依赖实时公告数据源，无法用行情条件积木表达，不能复制为自定义策略。",
+    },
+]
+
+
+def builtin_templates() -> list[dict[str, Any]]:
+    """返回内置策略清单及可复制的条件模板（只读元数据，不落盘）。"""
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(_BUILTIN_DEFS):
+        tpl = item.get("template")
+        entry = {
+            "key": item["key"],
+            "label": item["label"],
+            "short_reason": item.get("short_reason", ""),
+            "reason": item.get("reason", ""),
+            "note": item.get("note", ""),
+            "color": idx,
+            "copyable": bool(tpl),
+            "template": None,
+        }
+        if tpl:
+            entry["template"] = {
+                "logic": tpl.get("logic", "AND"),
+                "conditions": json.loads(json.dumps(tpl["conditions"], ensure_ascii=False)),
+            }
+            entry["summary"] = summary_of(entry["template"])
+        out.append(entry)
+    return out
+
+
 def _decorate(item: dict[str, Any]) -> None:
     item["summary"] = summary_of(item)
     item["key"] = strategy_key(item["id"])

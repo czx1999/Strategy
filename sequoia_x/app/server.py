@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from sequoia_x.app import analytics, custom, lhb, paths, runner, state, updater
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -256,6 +256,7 @@ class Handler(BaseHTTPRequestHandler):
                         "strategies": custom.list_strategies(),
                         "catalog": custom.catalog(),
                         "catalog_version": custom.CATALOG_VERSION,
+                        "builtins": custom.builtin_templates(),
                     }
                 )
             if path == "/api/tasks/current":

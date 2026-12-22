@@ -48,7 +48,7 @@ if defined ISCC (
   if errorlevel 1 (
     echo [WARN] Inno Setup failed. You can still use dist\Sequoia-X\Sequoia-X.exe directly.
   ) else (
-    echo     Installer: dist\Sequoia-X_Setup_1.0.1.exe
+    echo     Installer: dist\Sequoia-X_Setup_1.0.2.exe
   )
 ) else (
   echo [SKIP] Inno Setup 6 not found. Install it from https://jrsoftware.org/isinfo.php and re-run,

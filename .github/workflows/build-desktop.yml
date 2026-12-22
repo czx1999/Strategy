@@ -79,7 +79,7 @@ jobs:
           ARCH="$(uname -m)"
           [ "$ARCH" = "arm64" ] || ARCH="x86_64"
           echo "macOS runner arch: $ARCH"
-          ditto -c -k --sequesterRsrc --keepParent dist/Sequoia-X.app "release/Sequoia-X_1.0.1_macOS_${ARCH}.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/Sequoia-X.app "release/Sequoia-X_1.0.2_macOS_${ARCH}.zip"
           ls -lh release
 
       - name: Build Windows app
@@ -104,15 +104,15 @@ jobs:
         shell: pwsh
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "packaging\sequoia_setup.iss"
-          if (!(Test-Path "dist\Sequoia-X_Setup_1.0.1.exe")) { throw "Installer not found" }
+          if (!(Test-Path "dist\Sequoia-X_Setup_1.0.2.exe")) { throw "Installer not found" }
 
       - name: Package Windows artifacts
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "release" | Out-Null
-          Copy-Item "dist\Sequoia-X_Setup_1.0.1.exe" "release\Sequoia-X_Setup_1.0.1.exe"
-          Compress-Archive -Path "dist\Sequoia-X" -DestinationPath "release\Sequoia-X_1.0.1_windows_x64_portable.zip" -Force
+          Copy-Item "dist\Sequoia-X_Setup_1.0.2.exe" "release\Sequoia-X_Setup_1.0.2.exe"
+          Compress-Archive -Path "dist\Sequoia-X" -DestinationPath "release\Sequoia-X_1.0.2_windows_x64_portable.zip" -Force
           Get-ChildItem release | Format-Table Name, Length
 
       - name: Upload artifacts
