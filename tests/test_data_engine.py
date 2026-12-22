@@ -40,14 +40,18 @@ def test_unique_symbol_date_constraint(symbol: str, trade_date: date) -> None:
             "volume": 1000.0, "turnover": 10500.0,
         }
         df = pd.DataFrame([row])
-        with sqlite3.connect(engine.db_path) as conn:
+        conn = sqlite3.connect(engine.db_path)
+        try:
             df.to_sql("stock_daily", conn, if_exists="append", index=False, method="multi")
             try:
                 df.to_sql("stock_daily", conn, if_exists="append", index=False, method="multi")
             except sqlite3.IntegrityError:
                 pass
+            conn.commit()
             count = conn.execute(
                 "SELECT COUNT(*) FROM stock_daily WHERE symbol=? AND date=?",
                 (symbol, str(trade_date)),
             ).fetchone()[0]
+        finally:
+            conn.close()
         assert count == 1
