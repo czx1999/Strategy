@@ -431,7 +431,8 @@ def latest_data_date() -> str | None:
 
 def overview() -> dict[str, Any]:
     db = paths.db_path()
-    # 全表统计（COUNT(*) / COUNT(DISTINCT date)）在 360 万行上约 1.5s，按库文件与状态库变更做缓存
+    # 全表统计（COUNT(*) / COUNT(DISTINCT date)）在 360 万行上约 1.5~4s，按库文件与状态库变更做缓存；
+    # 任务结束时会调用 invalidate_overview()，因此无需短 TTL，避免每隔 30 秒切换菜单卡一次。
     try:
         st = os.stat(db) if db.exists() else None
         sdb = paths.state_db_path()
@@ -445,7 +446,7 @@ def overview() -> dict[str, Any]:
         ckey = None
     if ckey is not None:
         cached = _OVERVIEW_CACHE.get("key")
-        if cached == ckey and time.time() - _OVERVIEW_CACHE.get("ts", 0) < 30:
+        if cached == ckey:
             out = json.loads(json.dumps(_OVERVIEW_CACHE["data"]))
             out["webhook_configured"] = bool(state.load_config().get("webhook"))
             return out

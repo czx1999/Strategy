@@ -1,9 +1,9 @@
 ﻿; Inno Setup 安装脚本（Windows）
 ; 使用前先在 Windows 上运行 packaging\build_windows.bat 生成 dist\Sequoia-X\
-; 然后用 Inno Setup 6 编译本文件，输出 dist\Sequoia-X_Setup_1.1.0.exe
+; 然后用 Inno Setup 6 编译本文件，输出 dist\Sequoia-X_Setup_1.1.1.exe
 
 #define MyAppName "Sequoia-X 选股"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.1.1"
 #define MyAppPublisher "Sequoia-X"
 #define MyAppExeName "Sequoia-X.exe"
 

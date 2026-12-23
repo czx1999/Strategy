@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import time
@@ -340,15 +341,34 @@ def _recent_db_dates(limit: int = 10) -> list[str]:
         return []
 
 
+_SUGGEST_CACHE: dict[str, Any] = {}
+
+
 def suggest_dates(now: datetime | None = None, limit: int = 6) -> list[str]:
+    """最近可选日期。stock_daily 没有单独的 date 索引，DISTINCT date 全表扫描约 0.5s，
+    因此按数据库文件与当天日期做进程内缓存，避免每次打开龙虎榜页都扫一遍。"""
     now = now or datetime.now()
     today = now.date()
+    db = paths.db_path()
+    try:
+        st = os.stat(db) if db.exists() else None
+        key = ((st.st_mtime_ns, st.st_size) if st else None, today.isoformat(), limit)
+    except Exception:  # noqa: BLE001
+        key = None
+    if key is not None:
+        cached = _SUGGEST_CACHE.get("key")
+        if cached == key:
+            return list(_SUGGEST_CACHE.get("data") or [])
     dates = set(_recent_db_dates(limit + 2))
     if today.weekday() < 5:
         dates.add(today.isoformat())
     elif today.weekday() == 5:
         dates.add((today - timedelta(days=1)).isoformat())
-    return sorted(dates, reverse=True)[:limit]
+    out = sorted(dates, reverse=True)[:limit]
+    if key is not None:
+        _SUGGEST_CACHE["key"] = key
+        _SUGGEST_CACHE["data"] = list(out)
+    return out
 
 
 def _day_has_data(date: str) -> bool:
