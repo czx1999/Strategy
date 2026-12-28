@@ -12,6 +12,7 @@ const ICONS = {
   settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.6v2.8M12 18.6v2.8M2.6 12h2.8M18.6 12h2.8M5.3 5.3l2 2M16.7 16.7l2 2M18.7 5.3l-2 2M7.3 16.7l-2 2"/></svg>',
   lhb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h15M15.5 5L19 8.5 15.5 12"/><path d="M20 15.5H5M8.5 12L5 15.5 8.5 19"/></svg>',
   custom: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
+  intraday: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5L4.5 13.5H11l-1 8 8.5-11H12l1-8z"/></svg>',
   info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.4v.2"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-1.8 6.4"/><path d="M20 4.5V11h-6.5"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8l12.5 7.2L7 19.2z"/></svg>',
@@ -29,6 +30,7 @@ const ICONS = {
 const PAGE_META = {
   overview: ['概览', '数据状态与今日工作台'],
   selection: ['选股结果', '查看命中股票、入选原因与雪球链接'],
+  intraday: ['盘中预选', '盘中实时快照预选 · 收盘前参考，不写入历史'],
   lhb: ['龙虎榜', '每日交易公开信息 · 买入前五 / 卖出前五席位'],
   custom: ['我的策略', '自由组合条件 · 保存后随时调整 · 支持导入导出'],
   history: ['历史记录', '每次选股运行的时间与结果存档'],
@@ -55,6 +57,10 @@ const state = {
   lhbExpanded: {},
   lhbFocus: '',
   lhbStock: null,
+  intraday: null,
+  intradaySession: null,
+  intradayFilter: 'all',
+  intradaySearch: '',
   customCatalog: [],
   customList: [],
   customDraft: null,
@@ -210,6 +216,12 @@ async function onTaskDone(task) {
     if (state.page === 'stats') { await loadAnalytics(); renderStats(); }
     await refreshOverview();
     if (state.page === 'overview') renderOverview();
+  } else if (kind === 'intraday') {
+    state.intraday = result;
+    state.intradayFilter = 'all';
+    state.intradaySearch = '';
+    toast(`盘中预选完成：去重 ${result.unique_count || 0} 只（临时结果，不写入历史）`, 'ok');
+    if (state.page === 'intraday') renderIntraday();
   }
   syncTaskDom();
 }
@@ -220,6 +232,7 @@ async function refreshAfterFailure() {
   try { await refreshOverview(); } catch (e) { /* ignore */ }
   if (state.page === 'overview') renderOverview();
   else if (state.page === 'selection') renderSelection();
+  else if (state.page === 'intraday') renderIntraday();
   else if (state.page === 'history') renderHistory();
   else if (state.page === 'stats') renderStats();
 }
@@ -266,6 +279,16 @@ function syncTaskDom() {
       const b = document.getElementById(id);
       if (b) b.disabled = running;
     });
+  } else if (state.page === 'intraday') {
+    const slot = document.getElementById('intradayTaskSlot');
+    if (slot) {
+      const t = state.task && state.task.kind === 'intraday' ? state.task : null;
+      slot.innerHTML = taskPanelHTML(t);
+      const lb = document.getElementById('taskLogbox');
+      if (lb) lb.scrollTop = lb.scrollHeight;
+    }
+    const runBtn = document.getElementById('btnIntradayRun');
+    if (runBtn) runBtn.disabled = isRunning() || !(state.intradaySession && state.intradaySession.allowed);
   }
 }
 
@@ -280,12 +303,20 @@ async function navigate(page, skipLoad) {
   updateGlobalPill();
   const view = $('#view');
   if (page === 'overview') {
-    if (!state.overview) { view.innerHTML = loadingHTML('加载概览…'); }
-    try { await refreshOverview(); } catch (e) { if (state.navToken === token) view.innerHTML = errorHTML(e.message); return; }
+    if (state.overview) {
+      renderOverview();
+      try { await refreshOverview(); } catch (e) { /* 保留缓存页面 */ }
+    } else {
+      view.innerHTML = loadingHTML('加载概览…');
+      try { await refreshOverview(); } catch (e) { if (state.navToken === token) view.innerHTML = errorHTML(e.message); return; }
+    }
     if (state.navToken !== token) return;
     renderOverview();
   } else if (page === 'selection') {
     await enterSelection();
+    if (state.navToken !== token) return;
+  } else if (page === 'intraday') {
+    await enterIntraday();
     if (state.navToken !== token) return;
   } else if (page === 'lhb') {
     await enterLhb();
@@ -323,7 +354,7 @@ async function refreshOverview() {
   updateSidebar();
 }
 async function refreshRunsList() {
-  try { const d = await api('/api/runs?limit=100'); state.runs = d.runs || []; } catch (e) { /* ignore */ }
+  try { const d = await api('/api/runs?limit=100'); state.runs = d.runs || []; state.historyLoaded = true; } catch (e) { /* ignore */ }
 }
 
 // ── 概览页 ──
@@ -638,6 +669,132 @@ function renderStockRows() {
       </div></td>
     </tr>`;
   }).join('');
+}
+
+// ── 盘中预选页 ──
+async function enterIntraday() {
+  const view = $('#view');
+  if (!state.intraday && !state.intradaySession) view.innerHTML = loadingHTML('加载盘中预选…');
+  try {
+    const d = await api('/api/intraday');
+    state.intradaySession = d.session || { allowed: false, phase: '', message: '当前无法获取交易时段状态' };
+    if (d.last) state.intraday = d.last;
+  } catch (e) {
+    view.innerHTML = errorHTML('加载盘中预选失败：' + e.message);
+    return;
+  }
+  renderIntraday();
+}
+
+function renderIntraday() {
+  const view = $('#view');
+  const d = state.intraday;
+  const sess = state.intradaySession || { allowed: false, message: '' };
+  const running = isRunning();
+  const showTask = state.task && state.task.kind === 'intraday' ? state.task : null;
+
+  const phaseBadge = `<span class="pill ${sess.allowed ? 'amber' : ''}">${esc(sess.phase || '—')}</span>`;
+  const sessionMsg = sess.message
+    ? `<div class="intra-banner">${ICONS.info}<span>${esc(sess.message)}</span></div>`
+    : '';
+  const runBtnLabel = running && state.task && state.task.kind === 'intraday' ? '盘中预选中…' : (d ? '重新扫描' : '开始盘中预选');
+  const topCard = `<div class="ops">
+      <div class="ops-left">
+        <div class="ops-title">盘中预选 ${phaseBadge}</div>
+        <div class="ops-desc">交易时段拉取全市场实时快照，按当前时点现价 / 成交量计算启用策略的临时信号；只在内存中展示，不写历史、不推飞书。</div>
+      </div>
+      <div class="ops-actions">
+        <button class="btn btn-primary" id="btnIntradayRun" data-action="intraday-run" ${(running || !sess.allowed) ? 'disabled' : ''}>${ICONS.play}${runBtnLabel}</button>
+      </div>
+    </div>`;
+
+  let bodyHtml = '';
+  if (!d) {
+    bodyHtml = `<div class="card empty-state">
+      <div class="empty-ico">${ICONS.intraday}</div>
+      <div class="big">还没有盘中预选结果</div>
+      <div style="margin-bottom:12px">${sess.allowed ? '点击上方「开始盘中预选」抓取当前实时行情并计算。' : esc(sess.message || '请在交易日 9:30–15:00 使用。')}</div>
+      <div class="hint" style="max-width:660px;margin:0 auto;line-height:1.8">盘中预选使用实时快照作为「今日临时 K 线」，成交量和成交额只是盘中累计值，信号会随行情变化；建议 14:30 后再跑一次并人工复核。收盘后的正式结果仍以「仅选股」为准。</div>
+    </div>`;
+  } else {
+    const strats = d.strategies || [];
+    const activeCount = strats.filter((s) => s.count > 0).length;
+    const metaMap = {};
+    strats.forEach((s) => { metaMap[s.key] = s; });
+    const chips = [`<div class="chip ${state.intradayFilter === 'all' ? 'active' : ''}" data-action="intraday-filter" data-key="all">全部 <span class="cnt">${d.unique_count}</span></div>`]
+      .concat(strats.map((s) => `<div class="chip ${state.intradayFilter === s.key ? 'active' : ''}" data-action="intraday-filter" data-key="${esc(s.key)}">
+        <span class="cdot dot-${strategyColorClass(s.key)}"></span>${esc(s.label)} <span class="cnt">${s.count}</span></div>`)).join('');
+
+    const filtered = (d.stocks || []).filter((s) => {
+      if (state.intradayFilter !== 'all' && !s.strategies.includes(state.intradayFilter)) return false;
+      const kw = (state.intradaySearch || '').trim().toLowerCase();
+      if (kw && !((s.symbol || '').toLowerCase().includes(kw) || (s.name || '').toLowerCase().includes(kw))) return false;
+      return true;
+    });
+    const rows = filtered.map((s) => {
+      const tags = s.strategies.map((k) => `<span class="tag ${strategyColorClass(k)}">${esc((metaMap[k] || {}).label || labelOfStrategy(k))}</span>`).join('');
+      const reasons = s.strategies.map((k) => {
+        const m = metaMap[k] || strategyMeta(k);
+        return `<div><b>${esc(m.label)}</b> · ${esc(m.short_reason || m.reason || '')}</div>`;
+      }).join('');
+      const price = s.price != null ? Number(s.price).toFixed(2) : '—';
+      const chg = s.change_rate != null ? fmtPctNum(s.change_rate) : '—';
+      return `<tr>
+        <td><span class="code-cell">${esc(s.symbol)}</span></td>
+        <td><span class="name-cell">${esc(s.name || '—')}</span></td>
+        <td>${tags}</td>
+        <td class="reason-cell">${reasons}</td>
+        <td class="num" style="font-weight:650">${esc(price)}</td>
+        <td class="chg ${signClass(s.change_rate)}">${esc(chg)}</td>
+        <td><div class="row-links">
+          <a href="#" class="xq-link" data-action="open-xq" data-url="${esc(s.xueqiu)}">雪球 ${ICONS.external}</a>
+          <button class="xq-link lhb-link" data-action="goto-lhb" data-code="${esc(s.symbol)}" title="查看该股近期龙虎榜买卖席位">席位</button>
+        </div></td>
+      </tr>`;
+    }).join('') || `<tr><td colspan="7"><div class="empty-state" style="padding:34px 10px"><div class="big">没有匹配的股票</div><div>换个关键词或切换策略筛选试试</div></div></td></tr>`;
+
+    bodyHtml = `<div class="run-head">
+        <div class="run-meta">
+          <span class="pill amber">盘中临时结果</span>
+          <span>扫描于 <b style="color:var(--ink)">${esc(d.generated_at || '')}</b></span>
+          <span>临时交易日 <b style="color:var(--ink)">${esc(d.trade_date || '')}</b></span>
+          <span>基准数据日 ${esc(d.data_date || '')}</span>
+          <span>快照 ${fmtInt(d.snapshot_symbols || 0)} 只</span>
+          <span>耗时 ${Number(d.duration_sec || 0).toFixed(1)}s</span>
+        </div>
+      </div>
+      <div class="intra-banner">${ICONS.info}<span>${esc(d.notice || '')}</span></div>
+      <div class="kpi-row">
+        <div class="kpi"><div class="kpi-label">策略命中总数</div><div class="kpi-val">${fmtInt(d.total_matches)}<small>条</small></div></div>
+        <div class="kpi"><div class="kpi-label">去重股票数</div><div class="kpi-val">${fmtInt(d.unique_count)}<small>只</small></div></div>
+        <div class="kpi"><div class="kpi-label">多策略共振</div><div class="kpi-val">${fmtInt(d.overlap_count)}<small>只</small></div></div>
+        <div class="kpi"><div class="kpi-label">命中策略数</div><div class="kpi-val">${activeCount}<small>/ ${strats.length}</small></div></div>
+      </div>
+      <div class="card">
+        <div class="card-head" style="padding-bottom:4px">
+          <div class="card-title">盘中股票列表 <span class="sub">共 ${d.unique_count} 只 · 当前显示 ${filtered.length} 只</span></div>
+        </div>
+        <div class="card-body">
+          <div class="chips" style="margin-bottom:10px">
+            ${chips}
+            <div class="search-wrap">${ICONS.search}<input class="search" id="intradaySearch" placeholder="搜索代码 / 名称" value="${esc(state.intradaySearch)}" /></div>
+          </div>
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th style="width:86px">代码</th><th style="width:104px">名称</th><th style="width:210px">命中策略</th><th>入选原因</th><th style="width:82px" class="r">现价</th><th style="width:86px" class="r">涨跌幅</th><th style="width:130px">行情 / 席位</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  view.innerHTML = `<div class="inner">
+    ${topCard}
+    <div id="intradayTaskSlot">${taskPanelHTML(showTask)}</div>
+    ${sessionMsg}
+    ${bodyHtml}
+  </div>`;
 }
 
 // ── 龙虎榜页 ──
@@ -1134,14 +1291,16 @@ async function refreshStrategiesMeta() {
 }
 async function enterCustom() {
   const view = $('#view');
-  if (!state.customCatalog.length || !state.customDraft) view.innerHTML = loadingHTML('加载我的策略…');
+  const hasCache = !!(state.customCatalog.length && state.customDraft);
+  if (hasCache) renderCustom();
+  else view.innerHTML = loadingHTML('加载我的策略…');
   try {
     const [cd, st] = await Promise.all([api('/api/custom_strategies'), api('/api/strategies')]);
     state.customCatalog = cd.catalog || [];
     state.customList = cd.strategies || [];
     if (st && Array.isArray(st.strategies)) state.strategies = st.strategies;
   } catch (e) {
-    view.innerHTML = errorHTML('加载我的策略失败：' + e.message);
+    if (!hasCache) view.innerHTML = errorHTML('加载我的策略失败：' + e.message);
     return;
   }
   if (!state.customDraft) {
@@ -1331,13 +1490,15 @@ async function exportCustomStrategies(id) {
 // ── 历史记录页 ──
 async function enterHistory() {
   const view = $('#view');
-  view.innerHTML = loadingHTML('加载历史记录…');
+  if (state.historyLoaded) renderHistory();
+  else view.innerHTML = loadingHTML('加载历史记录…');
   try {
     const d = await api('/api/runs?limit=200');
     state.runs = d.runs || [];
+    state.historyLoaded = true;
     renderHistory();
   } catch (e) {
-    view.innerHTML = errorHTML(e.message);
+    if (!state.historyLoaded) view.innerHTML = errorHTML(e.message);
   }
 }
 
@@ -1654,6 +1815,18 @@ async function handleAction(action, el) {
     case 'reload-history':
       await enterHistory();
       break;
+    case 'intraday-run': {
+      if (isRunning()) { toast('已有任务正在运行，请等待完成', 'warn'); break; }
+      if (!(state.intradaySession && state.intradaySession.allowed)) { toast((state.intradaySession && state.intradaySession.message) || '当前不在交易时段', 'warn'); break; }
+      await startTask('/api/tasks/intraday', {}, '盘中预选');
+      if (state.page === 'intraday') renderIntraday();
+      break;
+    }
+    case 'intraday-filter': {
+      state.intradayFilter = el.dataset.key || 'all';
+      renderIntraday();
+      break;
+    }
     case 'stat-window':
       state.statWindow = el.dataset.key || 'all';
       renderStats();
@@ -1923,6 +2096,11 @@ function bindEvents() {
     if (t && t.id === 'selSearch') {
       state.search = t.value || '';
       renderStockRows();
+    } else if (t && t.id === 'intradaySearch') {
+      state.intradaySearch = t.value || '';
+      renderIntraday();
+      const inp = document.getElementById('intradaySearch');
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
     } else if (t && t.id === 'lhbSearch') {
       state.lhbQuery = t.value || '';
       applyLhbFilter();
@@ -1991,6 +2169,16 @@ async function init() {
     updateSidebar();
     updateGlobalPill();
     await navigate('overview');
+    // 空闲时预热龙虎榜与盘中状态，避免首次点击菜单时等待网络
+    setTimeout(() => {
+      if (!state.lhb) {
+        api('/api/lhb').then((d) => { if (d && !d.error) { state.lhb = d; state.lhbDate = d.date || ''; } }).catch(() => {});
+      }
+      api('/api/intraday').then((d) => {
+        state.intradaySession = d.session || state.intradaySession;
+        if (d.last && !state.intraday) state.intraday = d.last;
+      }).catch(() => {});
+    }, 300);
   } catch (e) {
     $('#view').innerHTML = errorHTML(e.message);
   }

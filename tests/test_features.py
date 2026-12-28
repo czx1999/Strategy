@@ -7,7 +7,7 @@ from datetime import datetime
 
 import pytest
 
-from sequoia_x.app import custom, lhb, paths
+from sequoia_x.app import custom, intraday, lhb, paths
 
 
 @pytest.fixture()
@@ -524,3 +524,80 @@ def test_custom_evaluate_draft(app_data):
     or_draft = dict(draft, logic="OR")
     res_or = custom.evaluate_draft(or_draft, db_path=str(DATABASE))
     assert res_or["count"] >= res["count"]
+
+
+# ── 盘中预选 ──
+
+def test_intraday_session_status():
+    assert intraday.session_status(datetime(2026, 12, 22, 10, 30))["allowed"] is True
+    assert intraday.session_status(datetime(2026, 12, 22, 10, 30))["phase"] == "交易中"
+    lunch = intraday.session_status(datetime(2026, 12, 22, 12, 0))
+    assert lunch["allowed"] is True and lunch["phase"] == "午间休市"
+    assert intraday.session_status(datetime(2026, 12, 22, 9, 20))["allowed"] is False
+    assert intraday.session_status(datetime(2026, 12, 22, 15, 1))["allowed"] is False
+    assert intraday.session_status(datetime(2026, 12, 26, 10, 30))["allowed"] is False
+
+
+def test_intraday_run_uses_snapshot_without_writing_db(app_data, monkeypatch):
+    import sqlite3
+
+    import pandas as pd
+
+    db = app_data / "sequoia_v2.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute(
+            "CREATE TABLE stock_daily (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, date TEXT, "
+            "open REAL, high REAL, low REAL, close REAL, volume REAL, turnover REAL, UNIQUE(symbol,date))"
+        )
+        for day in ("2026-12-17", "2026-12-18", "2026-12-21"):
+            for sym, close in (("000001", 10.0), ("000002", 10.0)):
+                conn.execute(
+                    "INSERT INTO stock_daily (symbol,date,open,high,low,close,volume,turnover) VALUES (?,?,?,?,?,?,?,?)",
+                    (sym, day, close, close * 1.01, close * 0.99, close, 1000.0, 1e7),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+    snapshot = pd.DataFrame(
+        [
+            {"代码": "000001", "名称": "平安银行", "昨收": 10.0, "今开": 10.2, "最高": 11.0, "最低": 10.1,
+             "最新价": 11.0, "成交量": 2500.0, "成交额": 2.6e7, "涨跌幅": 10.0},
+            {"代码": "000002", "名称": "万科A", "昨收": 10.0, "今开": 10.0, "最高": 10.2, "最低": 9.9,
+             "最新价": 10.1, "成交量": 1800.0, "成交额": 1.8e7, "涨跌幅": 1.0},
+        ]
+    )
+    d = custom._normalize(
+        {
+            "name": "盘中涨5",
+            "logic": "AND",
+            "conditions": [{"type": "pct_change", "days": 1, "op": ">=", "value": 5}],
+        },
+        keep_id=False,
+    )
+    res = intraday.run_intraday(
+        now=datetime(2026, 12, 22, 10, 30),
+        definitions=[d],
+        snapshot=snapshot,
+    )
+    assert res["trade_date"] == "2026-12-22"
+    assert res["data_date"] == "2026-12-21"
+    assert res["is_intraday"] is True
+    assert res["unique_count"] == 1
+    assert res["stocks"][0]["symbol"] == "000001"
+    assert res["stocks"][0]["price"] == 11.0
+    assert abs(res["stocks"][0]["change_rate"] - 10.0) < 1e-9
+    assert intraday.get_last()["trade_date"] == "2026-12-22"
+
+    # 临时快照不得写入行情库
+    conn = sqlite3.connect(str(db))
+    try:
+        assert conn.execute("SELECT MAX(date) FROM stock_daily").fetchone()[0] == "2026-12-21"
+        assert conn.execute("SELECT COUNT(*) FROM stock_daily WHERE date='2026-12-22'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+    with pytest.raises(RuntimeError):
+        intraday.run_intraday(now=datetime(2026, 12, 22, 15, 30), definitions=[d], snapshot=snapshot)

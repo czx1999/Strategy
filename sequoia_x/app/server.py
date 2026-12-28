@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from sequoia_x.app import analytics, custom, lhb, paths, runner, state, updater
+from sequoia_x.app import analytics, custom, intraday, lhb, paths, runner, state, updater
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -139,6 +139,13 @@ def _task_update(emit, progress):
 def _task_select(push: bool):
     def _run(emit, progress):
         return runner.run_selection(emit=emit, progress=progress, push=push)
+
+    return _run
+
+
+def _task_intraday():
+    def _run(emit, progress):
+        return intraday.run_intraday(emit=emit, progress=progress)
 
     return _run
 
@@ -273,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(runner.build_run_detail(run_id))
             if path == "/api/analytics":
                 return self._json(analytics.get_analytics())
+            if path == "/api/intraday":
+                return self._json({"session": intraday.session_status(), "last": intraday.get_last()})
             if path == "/api/lhb":
                 date = (query.get("date") or [""])[0].strip() or None
                 refresh = (query.get("refresh") or ["0"])[0].lower() in ("1", "true", "yes")
@@ -316,6 +325,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/tasks/select":
                 push = bool(body.get("push"))
                 return self._json(tasks.start("select", "执行选股" + ("并推送" if push else ""), _task_select(push)))
+            if path == "/api/tasks/intraday":
+                status = intraday.session_status()
+                if not status["allowed"]:
+                    return self._json({"error": status["message"]}, 400)
+                return self._json(tasks.start("intraday", "盘中预选", _task_intraday()))
             if path == "/api/tasks/pipeline":
                 push = bool(body.get("push"))
                 return self._json(tasks.start("pipeline", "一键更新并选股", _task_pipeline(push)))

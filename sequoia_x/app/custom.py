@@ -1005,11 +1005,19 @@ def _load_window(db_path: str, max_bars: int) -> tuple[pd.DataFrame, str]:
     return df, latest
 
 
-def evaluate_strategies(definitions: list[dict[str, Any]], db_path: str | None = None) -> dict[str, Any]:
+def evaluate_strategies(
+    definitions: list[dict[str, Any]],
+    db_path: str | None = None,
+    extra_rows: list[dict[str, Any]] | None = None,
+    latest_date: str | None = None,
+) -> dict[str, Any]:
     """一次载入数据，批量求值多个自定义策略。
 
     返回 {"latest_date": str, "symbols": int, "results": {key: {"symbols": [...], "elapsed": float, "error": str}}}
     估值只使用窗口内的最新交易日数据，且要求个股最新 K 线日期等于全市场最新交易日。
+
+    extra_rows / latest_date 供「盘中预选」使用：把实时快照构造的当日临时 K 线追加进窗口，
+    不写入数据库；只有带临时 K 线的个股会参与求值。
     """
     if not definitions:
         return {"latest_date": "", "symbols": 0, "results": {}}
@@ -1019,6 +1027,19 @@ def evaluate_strategies(definitions: list[dict[str, Any]], db_path: str | None =
     max_bars = max(3, min(255, max_bars + 1))
     t0 = time.time()
     df, latest = _load_window(db, max_bars)
+    if extra_rows:
+        extra = pd.DataFrame(extra_rows)
+        if not extra.empty:
+            for col in ("open", "high", "low", "close", "volume", "turnover"):
+                if col in extra.columns:
+                    extra[col] = pd.to_numeric(extra[col], errors="coerce")
+            extra = extra.dropna(subset=["open", "high", "low", "close"])
+            if not extra.empty:
+                extra = extra[extra["date"] > latest] if latest else extra
+                if not extra.empty:
+                    df = pd.concat([df, extra], ignore_index=True)
+                    df = df.sort_values(["symbol", "date"]).reset_index(drop=True)
+                    latest = str(latest_date or extra["date"].max())
     results: dict[str, Any] = {
         strategy_key(d["id"]): {"symbols": [], "elapsed": 0.0, "error": ""} for d in definitions
     }
