@@ -1,4 +1,4 @@
-# Sequoia-X: 王者回归 | The King Returns
+王者回归 | The King Returns
 
 > A 股量化选股系统 V2 | A-Share Quantitative Stock Selection System V2
 
