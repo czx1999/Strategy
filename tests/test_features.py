@@ -601,3 +601,84 @@ def test_intraday_run_uses_snapshot_without_writing_db(app_data, monkeypatch):
 
     with pytest.raises(RuntimeError):
         intraday.run_intraday(now=datetime(2026, 12, 22, 15, 30), definitions=[d], snapshot=snapshot)
+
+
+def test_push_cards_show_only_strategy_name():
+    """飞书推送：股票后面只跟策略名称，不再附带策略条件说明。"""
+    from sequoia_x.core.config import Settings
+    from sequoia_x.notify.feishu import FeishuNotifier
+
+    notifier = FeishuNotifier(
+        Settings(db_path="data/test.db", start_date="2024-01-01", feishu_webhook_url="https://example.com/hook")
+    )
+    results = {"TripleVolumeStrategy": ["000620", "000913"]}
+    names = {"000620": "盈新发展", "000913": "钱江摩托"}
+    summary = json.dumps(notifier._build_summary_card(results, names), ensure_ascii=False)
+    detail = json.dumps(notifier._build_detail_cards(results, names), ensure_ascii=False)
+    assert "- 三倍量：2 只" in summary
+    assert "量比" not in summary
+    assert "000620 盈新发展](https://xueqiu.com/S/SZ000620)：三倍量" in detail
+    assert "000913 钱江摩托](https://xueqiu.com/S/SZ000913)：三倍量" in detail
+    assert "量比" not in detail and "涨跌幅" not in detail
+
+
+def test_version_check_compares_and_caches(monkeypatch):
+    from sequoia_x.app import version_check
+
+    version_check.reset_cache()
+    calls = []
+
+    def fake_fetch(timeout=version_check.TIMEOUT):
+        calls.append(1)
+        return {
+            "tag": "v9.9.0",
+            "latest": "9.9.0",
+            "url": "https://github.com/czx1999/Strategy/releases/tag/v9.9.0",
+            "notes": "## 更新\n* 新功能",
+            "published_at": "2026-12-29T00:00:00Z",
+            "source": "api",
+        }
+
+    monkeypatch.setattr(version_check, "_fetch_remote", fake_fetch)
+    res = version_check.check_update("1.2.0")
+    assert res["has_update"] is True
+    assert res["latest"] == "9.9.0"
+    assert res["url"].endswith("/releases/tag/v9.9.0")
+    assert "新功能" in res["notes"]
+    assert res["cached"] is False
+    assert version_check.check_update("1.2.0")["cached"] is True
+    assert len(calls) == 1
+    assert version_check.check_update("1.2.0", force=True)["cached"] is False
+    assert len(calls) == 2
+    assert version_check.check_update("9.9.0")["has_update"] is False
+    assert version_check.check_update("10.0.0")["ahead"] is True
+    assert version_check.parse_version("v1.10.2") == (1, 10, 2)
+    assert version_check.parse_version("bad") is None
+    version_check.reset_cache()
+
+
+def test_version_check_offline_degrades(monkeypatch):
+    from sequoia_x.app import version_check
+
+    version_check.reset_cache()
+    monkeypatch.setattr(
+        version_check, "_fetch_remote", lambda timeout=version_check.TIMEOUT: (_ for _ in ()).throw(RuntimeError("offline"))
+    )
+    res = version_check.check_update("1.2.0")
+    assert res["has_update"] is False
+    assert res["error"] == "offline"
+    assert res["url"] == version_check.RELEASES_URL
+    version_check.reset_cache()
+
+
+def test_external_url_whitelist():
+    from sequoia_x.app.server import is_allowed_external_url
+
+    assert is_allowed_external_url("https://xueqiu.com/S/SH600519")
+    assert is_allowed_external_url("https://github.com/czx1999/Strategy/releases")
+    assert is_allowed_external_url("https://github.com/czx1999/Strategy/releases/tag/v1.3.0")
+    assert not is_allowed_external_url("http://github.com/czx1999/Strategy/releases/tag/v1.3.0")
+    assert not is_allowed_external_url("https://github.com.evil.com/czx1999/Strategy/releases")
+    assert not is_allowed_external_url("https://github.com/evil/Strategy/releases")
+    assert not is_allowed_external_url("javascript:alert(1)")
+    assert not is_allowed_external_url("https://example.com/")

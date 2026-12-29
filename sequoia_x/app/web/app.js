@@ -39,12 +39,15 @@ const PAGE_META = {
 };
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const OVERLAP_KEY = 'overlap'; // 多策略共振筛选（同时命中 >=2 个策略）
 
 const state = {
   page: 'overview',
   overview: null,
   strategies: [],
   settings: null,
+  updateInfo: null,
+  updateChecking: false,
   runs: [],
   runDetail: null,
   runDetailId: null,
@@ -250,8 +253,156 @@ function updateSidebar() {
   }
   const badge = $('#navSelectionBadge');
   if (badge) badge.textContent = ov.latest_run ? ov.latest_run.unique_count : '';
+  renderFootVersion();
+}
+
+// ── 版本更新提示 ──
+const UPDATE_DISMISS_KEY = 'seq_update_dismissed';
+
+function dismissedUpdateVersion() {
+  try { return localStorage.getItem(UPDATE_DISMISS_KEY) || ''; } catch (e) { return ''; }
+}
+function rememberDismissedUpdate(version) {
+  try { if (version) localStorage.setItem(UPDATE_DISMISS_KEY, version); } catch (e) { /* ignore */ }
+}
+function hasPendingUpdate() {
+  const u = state.updateInfo;
+  return !!(u && u.has_update && u.latest && u.latest !== dismissedUpdateVersion());
+}
+function renderFootVersion() {
   const ver = $('#footVersion');
-  if (ver) ver.textContent = 'Sequoia-X' + (state.settings && state.settings.app_version ? ' v' + state.settings.app_version : '');
+  if (!ver) return;
+  const u = state.updateInfo;
+  const cur = (u && u.current) || (state.settings && state.settings.app_version) || '';
+  if (hasPendingUpdate()) {
+    ver.classList.add('has-update');
+    ver.dataset.action = 'update-open';
+    ver.innerHTML = `Sequoia-X v${esc(cur)} → v${esc(u.latest)}`;
+    ver.title = '发现新版本，点击查看更新说明';
+  } else {
+    ver.classList.remove('has-update');
+    delete ver.dataset.action;
+    ver.textContent = 'Sequoia-X' + (cur ? ' v' + cur : '');
+    ver.title = '';
+  }
+}
+function renderUpdateBanner() {
+  const banner = $('#updateBanner');
+  if (!banner) return;
+  if (!hasPendingUpdate()) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+  const u = state.updateInfo;
+  const date = u.published_at ? String(u.published_at).slice(0, 10) : '';
+  banner.classList.remove('hidden');
+  banner.innerHTML = `<span class="update-banner-ico">${ICONS.download}</span>
+    <div class="update-banner-text">
+      <span>发现新版本 <b>v${esc(u.latest)}</b></span>
+      <span class="update-banner-sub">当前 v${esc(u.current)}${date ? ' · 发布于 ' + esc(date) : ''}</span>
+    </div>
+    <div class="update-banner-actions">
+      <button class="btn btn-primary btn-sm" data-action="update-open">查看更新</button>
+      <button class="btn btn-secondary btn-sm" data-action="update-dismiss">忽略此版本</button>
+    </div>`;
+}
+function renderUpdateUI() {
+  renderUpdateBanner();
+  renderFootVersion();
+}
+function aboutUpdateHTML() {
+  const u = state.updateInfo;
+  let cls = '';
+  let text = '启动时自动检查新版本，也可手动检查';
+  if (state.updateChecking) {
+    text = '正在检查更新…';
+  } else if (u) {
+    if (u.has_update) {
+      cls = 'has-update';
+      const date = u.published_at ? ' · ' + String(u.published_at).slice(0, 10) + ' 发布' : '';
+      text = `发现新版本 v${u.latest}（当前 v${u.current}${date}）`;
+    } else if (u.error) {
+      text = '暂时无法连接 GitHub 检查更新';
+    } else if (u.ahead) {
+      text = `当前版本 v${u.current} 高于已发布版本 v${u.latest}`;
+    } else {
+      text = `当前已是最新版本${u.checked_at ? ' · 检查于 ' + u.checked_at : ''}`;
+    }
+  }
+  const openBtn = u && u.has_update && !state.updateChecking
+    ? '<button class="btn btn-primary btn-sm" data-action="update-open">查看更新</button>'
+    : '';
+  return `<div class="about-upd">
+    <div>
+      <div style="font-weight:700">版本更新</div>
+      <div class="about-upd-status ${cls}">${esc(text)}</div>
+    </div>
+    <div class="about-upd-actions">
+      ${openBtn}
+      <button class="btn btn-secondary btn-sm" data-action="check-update" ${state.updateChecking ? 'disabled' : ''}>${state.updateChecking ? '检查中…' : '检查更新'}</button>
+    </div>
+  </div>`;
+}
+function syncAboutUpdate() {
+  const el = document.getElementById('aboutUpd');
+  if (el) el.innerHTML = aboutUpdateHTML();
+}
+async function checkForUpdate(force) {
+  try {
+    const info = await api('/api/update_check' + (force ? '?force=1' : ''));
+    if (info) state.updateInfo = info;
+  } catch (e) { /* 网络异常时保持现状 */ }
+  renderUpdateUI();
+  syncAboutUpdate();
+  return state.updateInfo;
+}
+function renderReleaseNotes(text) {
+  const raw = String(text || '').replace(/\r\n/g, '\n').trim();
+  if (!raw) return '';
+  const lines = raw.split('\n').slice(0, 120);
+  const inline = (str) => esc(str)
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+  let html = '';
+  let inList = false;
+  for (const line of lines) {
+    const l = line.trim();
+    if (/^[-*]\s+/.test(l)) {
+      if (!inList) { html += '<ul>'; inList = true; }
+      html += `<li>${inline(l.replace(/^[-*]\s+/, ''))}</li>`;
+      continue;
+    }
+    if (inList) { html += '</ul>'; inList = false; }
+    if (!l) continue;
+    if (/^#{1,6}\s+/.test(l)) html += `<div class="upd-h">${inline(l.replace(/^#{1,6}\s+/, ''))}</div>`;
+    else html += `<p>${inline(l)}</p>`;
+  }
+  if (inList) html += '</ul>';
+  return html;
+}
+function openUpdateModal() {
+  const u = state.updateInfo;
+  if (!u || !u.has_update) return;
+  const modal = $('#updateModal');
+  if (!modal) return;
+  const title = $('#updateModalTitle');
+  if (title) title.innerHTML = `发现新版本 <span class="upd-ver">v${esc(u.latest)}</span>`;
+  const body = $('#updateModalBody');
+  if (body) {
+    const date = u.published_at ? String(u.published_at).slice(0, 10) : '';
+    const meta = [`当前版本 v${esc(u.current)}`];
+    if (date) meta.push(`${esc(date)} 发布`);
+    const notes = renderReleaseNotes(u.notes || '');
+    body.innerHTML = `<div class="upd-meta">${meta.join(' · ')}</div>
+      ${notes ? `<div class="upd-notes">${notes}</div>` : '<div class="upd-notes muted">该版本暂未附带更新说明，可前往发布页面查看安装包。</div>'}
+      <div class="upd-tip">前往发布页面下载对应系统的新版本安装包，覆盖安装即可，行情数据与策略配置会保留。</div>`;
+  }
+  modal.classList.remove('hidden');
+}
+function closeUpdateModal() {
+  const modal = $('#updateModal');
+  if (modal) modal.classList.add('hidden');
 }
 function updateGlobalPill() {
   const el = $('#globalTaskPill');
@@ -334,6 +485,7 @@ async function navigate(page, skipLoad) {
     try { state.settings = await api('/api/settings'); } catch (e) { /* keep */ }
     if (state.navToken !== token) return;
     renderSettings();
+    checkForUpdate(false);
   }
   if (state.navToken !== token) return;
   view.scrollTop = 0;
@@ -582,8 +734,11 @@ function renderSelection() {
   strats.forEach((s) => { counts[s.key] = s.count; });
   const activeCount = strats.filter((s) => s.count > 0).length;
 
-  const chips = [`<div class="chip ${state.filter === 'all' ? 'active' : ''}" data-action="filter-strategy" data-key="all">全部 <span class="cnt">${d.unique_count}</span></div>`]
-    .concat(strats.map((s) => `<div class="chip ${state.filter === s.key ? 'active' : ''}" data-action="filter-strategy" data-key="${esc(s.key)}">
+  const chips = [
+    `<div class="chip ${state.filter === 'all' ? 'active' : ''}" data-action="filter-strategy" data-key="all">全部 <span class="cnt">${d.unique_count}</span></div>`,
+    `<div class="chip chip-overlap ${state.filter === OVERLAP_KEY ? 'active' : ''}" data-action="filter-strategy" data-key="${OVERLAP_KEY}" title="同时命中 2 个及以上策略的股票">
+      <span class="chip-ico">${ICONS.target}</span>多策略共振 <span class="cnt">${fmtInt(d.overlap_count || 0)}</span></div>`,
+  ].concat(strats.map((s) => `<div class="chip ${state.filter === s.key ? 'active' : ''}" data-action="filter-strategy" data-key="${esc(s.key)}">
       <span class="cdot dot-${strategyColorClass(s.key)}"></span>${esc(s.label)} <span class="cnt">${s.count}</span></div>`)).join('');
 
   const pushedBadge = d.pushed
@@ -608,7 +763,9 @@ function renderSelection() {
     <div class="kpi-row">
       <div class="kpi"><div class="kpi-label">策略命中总数</div><div class="kpi-val">${fmtInt(d.total_matches)}<small>条</small></div></div>
       <div class="kpi"><div class="kpi-label">去重股票数</div><div class="kpi-val">${fmtInt(d.unique_count)}<small>只</small></div></div>
-      <div class="kpi"><div class="kpi-label">多策略共振</div><div class="kpi-val">${fmtInt(d.overlap_count)}<small>只</small></div></div>
+      <div class="kpi kpi-link ${state.filter === OVERLAP_KEY ? 'active' : ''}" data-action="filter-strategy" data-key="${OVERLAP_KEY}" title="点击只看多策略共振股票">
+        <div class="kpi-label">多策略共振 <span class="kpi-hint">只看共振 →</span></div>
+        <div class="kpi-val">${fmtInt(d.overlap_count)}<small>只</small></div></div>
       <div class="kpi"><div class="kpi-label">命中策略数</div><div class="kpi-val">${activeCount}<small>/ ${strats.length}</small></div></div>
     </div>
     <div class="card">
@@ -640,28 +797,37 @@ function renderStockRows() {
   const metaMap = {};
   (d.strategies || []).forEach((s) => { metaMap[s.key] = s; });
   const kw = (state.search || '').trim().toLowerCase();
+  const isOverlap = state.filter === OVERLAP_KEY;
   const rows = (d.stocks || []).filter((s) => {
-    if (state.filter !== 'all' && !s.strategies.includes(state.filter)) return false;
+    if (isOverlap && (s.strategies || []).length < 2) return false;
+    if (!isOverlap && state.filter !== 'all' && !s.strategies.includes(state.filter)) return false;
     if (kw && !((s.symbol || '').toLowerCase().includes(kw) || (s.name || '').toLowerCase().includes(kw))) return false;
     return true;
   });
   const cnt = document.getElementById('selCountTxt');
-  if (cnt) cnt.textContent = `共 ${d.unique_count} 只 · 当前显示 ${rows.length} 只`;
+  if (cnt) cnt.textContent = `共 ${d.unique_count} 只 · 当前显示 ${rows.length} 只${isOverlap ? ' · 仅看多策略共振' : ''}`;
 
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state" style="padding:34px 10px"><div class="big">没有匹配的股票</div><div>换个关键词或切换策略筛选试试</div></div></td></tr>`;
+    const msg = isOverlap ? '当前没有同时命中 2 个及以上策略的股票' : '没有匹配的股票';
+    const sub = isOverlap ? '试试切换到单个策略或「全部」查看' : '换个关键词或切换策略筛选试试';
+    tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state" style="padding:34px 10px"><div class="big">${msg}</div><div>${sub}</div></div></td></tr>`;
     return;
   }
   tbody.innerHTML = rows.map((s) => {
+    const n = (s.strategies || []).length;
+    const resonance = n >= 2;
+    const resTag = resonance
+      ? `<span class="tag tag-overlap" title="同时命中 ${n} 个策略"><span class="tag-ico">${ICONS.target}</span>共振 ×${n}</span>`
+      : '';
     const tags = s.strategies.map((k) => `<span class="tag ${strategyColorClass(k)}">${esc(labelOfStrategy(k))}</span>`).join('');
     const reasons = s.strategies.map((k) => {
       const m = metaMap[k] || strategyMeta(k);
       return `<div><b>${esc(m.label)}</b> · ${esc(m.short_reason || m.reason || '')}</div>`;
     }).join('');
-    return `<tr>
+    return `<tr class="${resonance ? 'resonance-row' : ''}">
       <td><span class="code-cell">${esc(s.symbol)}</span></td>
       <td><span class="name-cell">${esc(s.name || '—')}</span></td>
-      <td>${tags}</td>
+      <td>${resTag}${tags}</td>
       <td class="reason-cell">${reasons}</td>
       <td><div class="row-links">
         <a href="#" class="xq-link" data-action="open-xq" data-url="${esc(s.xueqiu)}">雪球 ${ICONS.external}</a>
@@ -721,17 +887,27 @@ function renderIntraday() {
     const activeCount = strats.filter((s) => s.count > 0).length;
     const metaMap = {};
     strats.forEach((s) => { metaMap[s.key] = s; });
-    const chips = [`<div class="chip ${state.intradayFilter === 'all' ? 'active' : ''}" data-action="intraday-filter" data-key="all">全部 <span class="cnt">${d.unique_count}</span></div>`]
-      .concat(strats.map((s) => `<div class="chip ${state.intradayFilter === s.key ? 'active' : ''}" data-action="intraday-filter" data-key="${esc(s.key)}">
+    const chips = [
+      `<div class="chip ${state.intradayFilter === 'all' ? 'active' : ''}" data-action="intraday-filter" data-key="all">全部 <span class="cnt">${d.unique_count}</span></div>`,
+      `<div class="chip chip-overlap ${state.intradayFilter === OVERLAP_KEY ? 'active' : ''}" data-action="intraday-filter" data-key="${OVERLAP_KEY}" title="同时命中 2 个及以上策略的股票">
+        <span class="chip-ico">${ICONS.target}</span>多策略共振 <span class="cnt">${fmtInt(d.overlap_count || 0)}</span></div>`,
+    ].concat(strats.map((s) => `<div class="chip ${state.intradayFilter === s.key ? 'active' : ''}" data-action="intraday-filter" data-key="${esc(s.key)}">
         <span class="cdot dot-${strategyColorClass(s.key)}"></span>${esc(s.label)} <span class="cnt">${s.count}</span></div>`)).join('');
 
+    const isOverlap = state.intradayFilter === OVERLAP_KEY;
     const filtered = (d.stocks || []).filter((s) => {
-      if (state.intradayFilter !== 'all' && !s.strategies.includes(state.intradayFilter)) return false;
+      if (isOverlap && (s.strategies || []).length < 2) return false;
+      if (!isOverlap && state.intradayFilter !== 'all' && !s.strategies.includes(state.intradayFilter)) return false;
       const kw = (state.intradaySearch || '').trim().toLowerCase();
       if (kw && !((s.symbol || '').toLowerCase().includes(kw) || (s.name || '').toLowerCase().includes(kw))) return false;
       return true;
     });
     const rows = filtered.map((s) => {
+      const n = (s.strategies || []).length;
+      const resonance = n >= 2;
+      const resTag = resonance
+        ? `<span class="tag tag-overlap" title="同时命中 ${n} 个策略"><span class="tag-ico">${ICONS.target}</span>共振 ×${n}</span>`
+        : '';
       const tags = s.strategies.map((k) => `<span class="tag ${strategyColorClass(k)}">${esc((metaMap[k] || {}).label || labelOfStrategy(k))}</span>`).join('');
       const reasons = s.strategies.map((k) => {
         const m = metaMap[k] || strategyMeta(k);
@@ -739,10 +915,10 @@ function renderIntraday() {
       }).join('');
       const price = s.price != null ? Number(s.price).toFixed(2) : '—';
       const chg = s.change_rate != null ? fmtPctNum(s.change_rate) : '—';
-      return `<tr>
+      return `<tr class="${resonance ? 'resonance-row' : ''}">
         <td><span class="code-cell">${esc(s.symbol)}</span></td>
         <td><span class="name-cell">${esc(s.name || '—')}</span></td>
-        <td>${tags}</td>
+        <td>${resTag}${tags}</td>
         <td class="reason-cell">${reasons}</td>
         <td class="num" style="font-weight:650">${esc(price)}</td>
         <td class="chg ${signClass(s.change_rate)}">${esc(chg)}</td>
@@ -751,7 +927,7 @@ function renderIntraday() {
           <button class="xq-link lhb-link" data-action="goto-lhb" data-code="${esc(s.symbol)}" title="查看该股近期龙虎榜买卖席位">席位</button>
         </div></td>
       </tr>`;
-    }).join('') || `<tr><td colspan="7"><div class="empty-state" style="padding:34px 10px"><div class="big">没有匹配的股票</div><div>换个关键词或切换策略筛选试试</div></div></td></tr>`;
+    }).join('') || `<tr><td colspan="7"><div class="empty-state" style="padding:34px 10px"><div class="big">${isOverlap ? '当前没有同时命中 2 个及以上策略的股票' : '没有匹配的股票'}</div><div>${isOverlap ? '试试切换到单个策略或「全部」查看' : '换个关键词或切换策略筛选试试'}</div></div></td></tr>`;
 
     bodyHtml = `<div class="run-head">
         <div class="run-meta">
@@ -767,12 +943,14 @@ function renderIntraday() {
       <div class="kpi-row">
         <div class="kpi"><div class="kpi-label">策略命中总数</div><div class="kpi-val">${fmtInt(d.total_matches)}<small>条</small></div></div>
         <div class="kpi"><div class="kpi-label">去重股票数</div><div class="kpi-val">${fmtInt(d.unique_count)}<small>只</small></div></div>
-        <div class="kpi"><div class="kpi-label">多策略共振</div><div class="kpi-val">${fmtInt(d.overlap_count)}<small>只</small></div></div>
+        <div class="kpi kpi-link ${state.intradayFilter === OVERLAP_KEY ? 'active' : ''}" data-action="intraday-filter" data-key="${OVERLAP_KEY}" title="点击只看多策略共振股票">
+          <div class="kpi-label">多策略共振 <span class="kpi-hint">只看共振 →</span></div>
+          <div class="kpi-val">${fmtInt(d.overlap_count)}<small>只</small></div></div>
         <div class="kpi"><div class="kpi-label">命中策略数</div><div class="kpi-val">${activeCount}<small>/ ${strats.length}</small></div></div>
       </div>
       <div class="card">
         <div class="card-head" style="padding-bottom:4px">
-          <div class="card-title">盘中股票列表 <span class="sub">共 ${d.unique_count} 只 · 当前显示 ${filtered.length} 只</span></div>
+          <div class="card-title">盘中股票列表 <span class="sub">共 ${d.unique_count} 只 · 当前显示 ${filtered.length} 只${isOverlap ? ' · 仅看多策略共振' : ''}</span></div>
         </div>
         <div class="card-body">
           <div class="chips" style="margin-bottom:10px">
@@ -1685,6 +1863,7 @@ function renderSettings() {
     <div class="card">
       <div class="card-head"><div class="card-title">关于 <span class="sub">Sequoia-X v${esc(s.app_version || '')}</span></div></div>
       <div class="card-body">
+        <div id="aboutUpd">${aboutUpdateHTML()}</div>
         <div style="font-size:13px;font-weight:700;margin-bottom:10px">策略清单（${strategies.length} 个）</div>
         <div class="strategy-list">${stratHtml}</div>
         <div class="hint" style="margin-top:14px">「策略统计」为 7 个技术策略按原始条件回测的历史表现，不随「我的策略」中的编辑而改变；选股时按「我的策略」里当前启用的条件执行。统计与回测为历史数据复盘，不构成投资建议，历史规律不代表未来收益。</div>
@@ -1983,6 +2162,50 @@ async function handleAction(action, el) {
     case 'custom-import-submit':
       await submitCustomImport();
       break;
+    case 'check-update': {
+      if (state.updateChecking) break;
+      state.updateChecking = true;
+      syncAboutUpdate();
+      const d = await checkForUpdate(true);
+      state.updateChecking = false;
+      syncAboutUpdate();
+      if (d && d.has_update) {
+        toast(`发现新版本 v${d.latest}`, 'ok');
+        openUpdateModal();
+      } else if (d && !d.error) {
+        toast('当前已是最新版本', 'ok');
+      } else {
+        toast('检查更新失败：暂时无法访问 GitHub', 'warn');
+      }
+      break;
+    }
+    case 'update-open':
+      openUpdateModal();
+      break;
+    case 'update-modal-close':
+      closeUpdateModal();
+      break;
+    case 'update-dismiss': {
+      const u = state.updateInfo;
+      if (u && u.latest) rememberDismissedUpdate(u.latest);
+      closeUpdateModal();
+      renderUpdateUI();
+      syncAboutUpdate();
+      toast('已忽略此版本的更新提示', 'ok');
+      break;
+    }
+    case 'update-download': {
+      const u = state.updateInfo;
+      if (!u || !u.url) break;
+      try {
+        await api('/api/open_url', { method: 'POST', body: JSON.stringify({ url: u.url }) });
+        toast('已在浏览器打开下载页面', 'ok');
+        closeUpdateModal();
+      } catch (e) {
+        toast('打开链接失败：' + e.message, 'err');
+      }
+      break;
+    }
     default:
       break;
   }
@@ -1993,6 +2216,7 @@ function bindEvents() {
   document.addEventListener('click', async (ev) => {
     if (ev.target.closest && ev.target.closest('.cs-switch')) return;
     if (ev.target.classList && ev.target.classList.contains('cs-modal-mask')) {
+      if (ev.target.id === 'updateModal') { closeUpdateModal(); return; }
       if (state.page === 'custom' && state.customShowImport) {
         state.customShowImport = false;
         state.customImportError = '';
@@ -2130,6 +2354,10 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      const um = document.getElementById('updateModal');
+      if (um && !um.classList.contains('hidden')) { closeUpdateModal(); return; }
+    }
     if (ev.key === 'Escape' && state.page === 'custom' && state.customShowImport) {
       state.customShowImport = false;
       state.customImportError = '';
@@ -2169,8 +2397,9 @@ async function init() {
     updateSidebar();
     updateGlobalPill();
     await navigate('overview');
-    // 空闲时预热龙虎榜与盘中状态，避免首次点击菜单时等待网络
+    // 空闲时预热龙虎榜、盘中状态与版本更新检查，避免首次点击菜单时等待网络
     setTimeout(() => {
+      checkForUpdate(false);
       if (!state.lhb) {
         api('/api/lhb').then((d) => { if (d && !d.error) { state.lhb = d; state.lhbDate = d.date || ''; } }).catch(() => {});
       }
@@ -2179,6 +2408,8 @@ async function init() {
         if (d.last && !state.intraday) state.intraday = d.last;
       }).catch(() => {});
     }, 300);
+    // 长时间运行期间每 3 小时复查一次版本
+    setInterval(() => { checkForUpdate(false); }, 3 * 3600 * 1000);
   } catch (e) {
     $('#view').innerHTML = errorHTML(e.message);
   }

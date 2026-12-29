@@ -233,8 +233,7 @@ class FeishuNotifier:
         ]
         for strategy_name, symbols in results.items():
             label = self._label_of(strategy_name)
-            reason = self._reason_of(strategy_name)
-            summary_lines.append(f"- {label}：{len(symbols)} 只，{reason}")
+            summary_lines.append(f"- {label}：{len(symbols)} 只")
 
         if overlaps:
             summary_lines.extend(["", "**多策略共振名单：**"])
@@ -269,15 +268,14 @@ class FeishuNotifier:
     def _build_detail_cards(
         self, results: dict[str, list[str]], names: dict[str, str]
     ) -> list[dict]:
-        """构建带有雪球链接和选股原因的分页明细卡片。"""
+        """构建带有雪球链接和策略名称的分页明细卡片（股票后只跟策略名称）。"""
         lines: list[str] = []
         for strategy_name, symbols in results.items():
             if not symbols:
                 continue
             label = self._label_of(strategy_name)
-            reason = self._short_reason_of(strategy_name)
             lines.append(f"**{label}（{len(symbols)} 只）**")
-            lines.extend(f"{self._symbol_link(symbol, names)}：{reason}" for symbol in symbols)
+            lines.extend(f"{self._symbol_link(symbol, names)}：{label}" for symbol in symbols)
             lines.append("")
 
         chunks: list[list[str]] = []

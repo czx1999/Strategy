@@ -72,7 +72,22 @@
           <div id="globalTaskPill" class="task-pill hidden"></div>
         </div>
       </header>
+      <div id="updateBanner" class="update-banner hidden"></div>
       <main id="view" class="view"></main>
+    </div>
+  </div>
+
+  <div id="updateModal" class="cs-modal-mask hidden">
+    <div class="cs-modal card" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle">
+      <div class="cs-modal-head">
+        <div class="card-title" id="updateModalTitle">发现新版本</div>
+        <button class="btn btn-secondary btn-sm" data-action="update-modal-close">关闭</button>
+      </div>
+      <div class="cs-modal-body" id="updateModalBody"></div>
+      <div class="cs-modal-foot">
+        <button class="btn btn-secondary btn-sm" data-action="update-dismiss">忽略此版本</button>
+        <button class="btn btn-primary btn-sm" data-action="update-download">前往下载</button>
+      </div>
     </div>
   </div>
 

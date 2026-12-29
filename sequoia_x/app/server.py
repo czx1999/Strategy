@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from sequoia_x.app import analytics, custom, intraday, lhb, paths, runner, state, updater
+from sequoia_x.app import analytics, custom, intraday, lhb, paths, runner, state, updater, version_check
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -187,6 +187,24 @@ def _task_analytics_refresh():
     return _run
 
 
+def is_allowed_external_url(url: str) -> bool:
+    """只允许在系统浏览器打开雪球个股页与本项目的 GitHub Release 页面。"""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        return False
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").lower()
+    if host in ("xueqiu.com", "www.xueqiu.com"):
+        return True
+    if host == "github.com":
+        prefix = f"/{version_check.REPO}/releases"
+        if parsed.path == prefix or parsed.path.startswith(prefix + "/"):
+            return True
+    return False
+
+
 # ── HTTP Handler ──
 
 class Handler(BaseHTTPRequestHandler):
@@ -253,6 +271,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._serve_static(path[len("/static/"):])
             if path == "/api/health":
                 return self._json({"ok": True, "version": APP_VERSION})
+            if path == "/api/update_check":
+                force = (query.get("force") or ["0"])[0].lower() in ("1", "true", "yes")
+                return self._json(version_check.check_update(APP_VERSION, force=force))
             if path == "/api/overview":
                 return self._json(runner.overview())
             if path == "/api/strategies":
@@ -452,9 +473,9 @@ class Handler(BaseHTTPRequestHandler):
                         w.writerow([s["symbol"], s["name"], " + ".join(s["strategy_labels"]), reasons, s["xueqiu"]])
                 return self._json({"ok": True, "path": str(target), "rows": len(detail["stocks"])})
             if path == "/api/open_url":
-                url = str(body.get("url") or "")
-                if not url.startswith("https://xueqiu.com/"):
-                    return self._json({"error": "只允许打开雪球链接"}, 400)
+                url = str(body.get("url") or "").strip()
+                if not is_allowed_external_url(url):
+                    return self._json({"error": "不支持打开该链接"}, 400)
                 import webbrowser
 
                 threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
