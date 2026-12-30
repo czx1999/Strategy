@@ -25,7 +25,7 @@ _HEADERS = {
     "Referer": "https://gu.qq.com/",
 }
 _DAILY_BARS = 120
-_CACHE_TTL = 3.0  # 秒；分时详情同一股票短时间重复打开时复用
+_CACHE_TTL = 1.2  # 秒；分时详情同一股票短时间重复打开时复用（配合个股走势 3 秒自动刷新）
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 

@@ -52,7 +52,7 @@ const INTRADAY_AUTO_OPTIONS = [
   { sec: 120, label: '每 2 分钟' },
 ];
 const INTRADAY_AUTO_KEY = 'seq_intraday_auto';
-const STOCK_REFRESH_MS = 10000;
+const STOCK_REFRESH_MS = 3000;
 const BSMON_AUTO_OPTIONS = [
   { sec: 0, label: '手动刷新' },
   { sec: 10, label: '每 10 秒' },
@@ -1333,7 +1333,7 @@ function stopStockAuto() {
 }
 function ensureStockTicker() {
   if (state.stockTick) return;
-  state.stockTick = setInterval(stockAutoTick, 1000);
+  state.stockTick = setInterval(stockAutoTick, 500);
 }
 function stockAutoStatusText() {
   const d = state.stockData;
@@ -1383,6 +1383,7 @@ async function fetchStockDetail(q) {
 }
 async function loadStockDetail(q, opts) {
   opts = opts || {};
+  const startedAt = Date.now();
   const seq = ++state.stockReqSeq;
   state.stockFetching = true;
   if (!opts.silent) {
@@ -1402,7 +1403,7 @@ async function loadStockDetail(q, opts) {
     state.stockSuggestions = [];
     state.stockLoading = false;
     state.stockFetching = false;
-    state.stockNextAt = (d.session && d.session.allowed) ? Date.now() + STOCK_REFRESH_MS : 0;
+    state.stockNextAt = (d.session && d.session.allowed) ? Math.max(Date.now() + 500, startedAt + STOCK_REFRESH_MS) : 0;
     if (state.page === 'stock') {
       renderStock();
       ensureStockTicker();
@@ -1413,7 +1414,7 @@ async function loadStockDetail(q, opts) {
     state.stockLoading = false;
     state.stockFetching = false;
     if (opts.silent && state.stockData) {
-      state.stockNextAt = Date.now() + STOCK_REFRESH_MS;
+      state.stockNextAt = Math.max(Date.now() + 500, startedAt + STOCK_REFRESH_MS);
       updateStockAutoUI();
       return;
     }
@@ -1486,7 +1487,7 @@ function renderStock() {
   } else if (!d) {
     body = `<div class="card empty-state">
       <div class="big">输入股票代码或名称开始查询</div>
-      <div>可查看实时分时走势、当日 B/S 触发点、日 K 线与最近 B/S 信号；交易时段每 10 秒自动刷新，非交易时段展示最近一个交易日。</div>
+      <div>可查看实时分时走势、当日 B/S 触发点、日 K 线与最近 B/S 信号；交易时段每 3 秒自动刷新，非交易时段展示最近一个交易日。</div>
       <div class="hint" style="max-width:680px;margin:12px auto 0;line-height:1.8">也可以从「盘中预选」结果里点击股票代码、名称或「走势」按钮直接进入；B/S 点为四套通达信公式合并后的统一信号，仅作提示，不构成买卖建议。</div>
     </div>`;
   } else {

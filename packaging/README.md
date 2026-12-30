@@ -8,7 +8,7 @@
 
 ### macOS
 
-1. 双击打开 `dist/Sequoia-X_1.6.0_arm64.dmg`（Apple 芯片）或对应架构的 dmg。
+1. 双击打开 `dist/Sequoia-X_1.6.1_arm64.dmg`（Apple 芯片）或对应架构的 dmg。
 2. 把 `Sequoia-X` 拖进「应用程序」文件夹。
 3. 首次启动会复制初始行情数据库（约 470MB），只需等待几秒到十几秒。
 4. 如果提示「无法验证开发者」：在「应用程序」里右键点击 `Sequoia-X` → 打开；或到「系统设置 → 隐私与安全性」点击「仍要打开」。也可以在终端执行：
@@ -21,7 +21,7 @@
 
 ### Windows
 
-在 Windows 上构建后会得到 `dist/Sequoia-X_Setup_1.6.0.exe`（Inno Setup 安装包）或免安装的 `dist/Sequoia-X/` 文件夹（双击其中的 `Sequoia-X.exe`）。
+在 Windows 上构建后会得到 `dist/Sequoia-X_Setup_1.6.1.exe`（Inno Setup 安装包）或免安装的 `dist/Sequoia-X/` 文件夹（双击其中的 `Sequoia-X.exe`）。
 
 - 需要系统自带 **Microsoft Edge WebView2 Runtime**（Windows 11 默认已有，Windows 10 一般随 Edge 安装；缺失时到微软官网安装）。
 - 未购买代码签名证书时，SmartScreen 可能提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」。
@@ -43,7 +43,7 @@
    - **速度**：全市场实时快照改为并发分页拉取，约 5 秒取完（失败自动回退原接口），单次盘中预选整体约 15 秒；自动刷新任务失败时会在状态栏提示原因并按下个周期重试，遇到其他任务运行时会等待其完成。
 7. **个股走势**：左侧导航新增模块，可搜索任意 A 股（代码或名称）。页面上方展示实时价格、涨跌幅、今开 / 最高 / 最低 / 昨收 / 成交量 / 成交额与今日 B/S 触发摘要；中间为实时分时走势图（价格线、均价线、昨收基准、成交量柱，悬停查看任意分钟）与日 K 线（BOLL(20,2) 三轨 + 近 60/120 日统一 B/S 标记）；下方为今日 B/S 触发记录表。
    - **分时 B/S 触发点**：盘中按腾讯实时分时逐分钟回算，价格走到触发条件的分钟就在分时线对应价位标出 `B` 或 `S` 并保留；同一方向在未出现反向信号前不重复标记（B → S → B 事件序列）。悬停徽章可看时间、价位与命中公式。
-   - **自动刷新**：交易时段每 10 秒自动刷新，非交易时段或页面在后台暂停，非交易时段展示最近一个交易日的完整分时与当天触发记录。
+   - **自动刷新**：交易时段每 3 秒自动刷新（原 10 秒，明细缓存缩短到 1.2 秒），非交易时段或页面在后台暂停，非交易时段展示最近一个交易日的完整分时与当天触发记录。
    - **悬停详情卡片**：分时图与日 K 线支持鼠标跟随提示卡片——分时图显示时间、价格 / 涨跌幅、均价、当分钟成交量与累计成交；日 K 显示日期（今日为实时临时 K 线）、开盘 / 最高 / 最低 / 收盘、涨跌幅、成交量与当日 B/S 信号及原因，同时显示十字准线并自动避开图表边缘。
 8. **B/S 监控**：左侧导航新增模块，**同一页面内分两个标签**：「股票池 B/S 监控」与「个股重点监控」，共用侧栏入口与提醒红点。
    - **股票池 B/S 监控**：以最近一次「盘中预选」股票池为监控范围，每次刷新用最新价与今日累计成交量按与盘中预选相同的口径重算统一 B/S，记录「未触发 → 触发」瞬间的信号。
@@ -111,7 +111,7 @@ SEQUOIA_SELFTEST=1 .venv/bin/python run_app.py                    # 检查依赖
 bash packaging/build_mac.sh
 ```
 
-脚本依次生成图标、PyInstaller 打包 `.app`、ad-hoc 签名、用 `hdiutil` 生成 `dist/Sequoia-X_1.6.0_<arch>.dmg`。
+脚本依次生成图标、PyInstaller 打包 `.app`、ad-hoc 签名、用 `hdiutil` 生成 `dist/Sequoia-X_1.6.1_<arch>.dmg`。
 
 ### 构建 Windows 安装包
 
@@ -120,7 +120,7 @@ bash packaging/build_mac.sh
 1. 安装 Python 3.10+（勾选 Add python.exe to PATH）。
 2. 在项目根目录双击运行 `packaging\build_windows.bat`（或在命令行执行）。
 3. 脚本会安装依赖、生成图标、用 `packaging\sequoia.spec` 打包出 `dist\Sequoia-X\Sequoia-X.exe`。
-4. 如果本机装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，脚本会自动编译 `packaging\sequoia_setup.iss`，在 `dist\` 下生成 `Sequoia-X_Setup_1.6.0.exe`。
+4. 如果本机装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，脚本会自动编译 `packaging\sequoia_setup.iss`，在 `dist\` 下生成 `Sequoia-X_Setup_1.6.1.exe`。
 
 Windows 打包同样内置种子数据库（约 470MB），所以安装包/目录体积会比较大，这是正常的。
 
@@ -178,10 +178,10 @@ Windows 下在 `dist\Sequoia-X\` 目录执行 `set SEQUOIA_SELFTEST=1 && Sequoia
 ### 触发与产物
 
 - 推送到 `master` / `main`，或在 Actions 页面手动点击 **Run workflow**：仅构建并上传 artifact。
-- 推送 `v` 开头的标签（如 `v1.6.0`）：构建完成后自动创建 GitHub Release 并附上安装包。
+- 推送 `v` 开头的标签（如 `v1.6.1`）：构建完成后自动创建 GitHub Release 并附上安装包。
 - 产物：
-  - macOS：`Sequoia-X_1.6.0_arm64.dmg`、`Sequoia-X_1.6.0_macOS_arm64.zip`
-  - Windows：`Sequoia-X_Setup_1.6.0.exe`、`Sequoia-X_1.6.0_windows_x64_portable.zip`
+  - macOS：`Sequoia-X_1.6.1_arm64.dmg`、`Sequoia-X_1.6.1_macOS_arm64.zip`
+  - Windows：`Sequoia-X_Setup_1.6.1.exe`、`Sequoia-X_1.6.1_windows_x64_portable.zip`
 - 每次构建会先下载种子库并运行 `tests/test_app.py`、`tests/test_strategy.py`、`tests/test_data_engine.py`。
 - 自动构建产物未做 Apple 公证 / Windows 代码签名，首次打开仍需按前面说明手动放行。
 
