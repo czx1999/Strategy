@@ -120,6 +120,7 @@ Sequoia-X/
 - **日常增量**：8 进程并行通过 baostock 拉取，2~3 分钟完成全市场更新
 
 ---
+##安装包下载链接：https://github.com/czx1999/Strategy/releases
 
 ## 许可证 | License
 
