@@ -84,16 +84,44 @@ def test_parse_qt_text():
     parts[34] = "11.38"
     parts[36] = "724116"
     parts[37] = "83992"
-    text = 'v_sh600000="' + "~".join(parts) + '";\nv_sz000001="";'
+    p688 = ["0"] * 40
+    p688[1] = "三未信安"
+    p688[2] = "688489"
+    p688[3] = "63.49"
+    p688[4] = "58.80"
+    p688[5] = "59.68"
+    p688[6] = "23726716"
+    p688[30] = "20261230152000"
+    p688[32] = "7.98"
+    p688[33] = "70.00"
+    p688[34] = "59.68"
+    p688[35] = "63.49/23726716/1551798486"
+    p688[36] = "23726716"
+    p688[37] = "155180"
+    text = 'v_sh600000="' + "~".join(parts) + '";\nv_sh688489="' + "~".join(p688) + '";\nv_sz000001="";'
     out: dict = {}
     bs_monitor._parse_qt_text(text, out)
-    assert set(out) == {"600000"}
+    assert set(out) == {"600000", "688489"}
     q = out["600000"]
     assert q["name"] == "浦发银行"
     assert q["price"] == 11.76 and q["prev_close"] == 11.37
     assert q["change_rate"] == 3.43
     assert q["volume"] == 724116 * 100.0
     assert q["quote_time"] == "14:17:19"
+    # 科创板成交量单位为股（不是手），不能乘 100
+    q2 = out["688489"]
+    assert q2["volume"] == 23726716.0 and q2["amount"] == 1551798486.0
+    assert q2["quote_time"] == "15:20:00"
+
+
+def test_infer_vol_unit_by_board():
+    from sequoia_x.app import stock_detail
+
+    # 主板：手（累计量 3343 手，成交额 380 万元，均价 11.39）
+    assert stock_detail._infer_vol_unit(["0930 11.39 3343 3807677.00", "0931 11.51 20010 22912980.80"]) == 100.0
+    # 科创板：股（累计量 546750 股，成交额 3263 万元，均价 59.68）
+    assert stock_detail._infer_vol_unit(["0930 59.68 546750 32630040.00", "0931 62.50 2376042 144135257.00"]) == 1.0
+    assert stock_detail._infer_vol_unit([]) == 100.0
 
 
 def test_refresh_edges_recent_and_cooldown(env):

@@ -603,7 +603,7 @@ function bsmonTabBar() {
   return `<div class="bsmon-tabs">
       <button class="bsmon-tab ${tab === 'pool' ? 'active' : ''}" data-action="bsmon-tab" data-tab="pool">股票池 B/S 监控</button>
       <button class="bsmon-tab ${tab === 'focus' ? 'active' : ''}" data-action="bsmon-tab" data-tab="focus">个股重点监控<span class="bsmon-tab-dot ${state.focusUnseen ? '' : 'hidden'}" id="bsmonFocusTabDot" title="重点监控有新触发的 B/S 信号"></span></button>
-      <span class="bsmon-tab-hint">${tab === 'pool' ? '盘中预选股票池 · 最近 1 分钟买点 / 卖点分两区展示' : '盯住一只股票的实时买卖点 · 新触发全局提醒'}</span>
+      <span class="bsmon-tab-hint">${tab === 'pool' ? '盘中预选股票池 · 最近 1 分钟买点 / 卖点分两区展示' : '同时盯住多只重点股（最多 10 只） · 新触发全局提醒'}</span>
     </div>`;
 }
 async function navigate(page, skipLoad) {
@@ -1466,7 +1466,7 @@ function renderStock() {
         <div class="ops-desc">搜索任意 A 股查看实时分时走势与统一 B/S 触发点（四套通达信公式合并判断，触发后保留在对应价位）；日 K 线同步标注历史 B/S 点，仅作信号提示。</div>
       </div>
       <div class="ops-actions">
-        <button class="btn btn-secondary btn-sm" data-action="set-focus" data-symbol="${esc(sym)}" ${sym ? '' : 'disabled'} title="设为重点监控：实时盯这只股票的 B/S 买点与卖点">${ICONS.focus}${state.focusSettings && state.focusSettings.symbol === sym ? '重点监控中' : '设为重点'}</button>
+        <button class="btn btn-secondary btn-sm" data-action="set-focus" data-symbol="${esc(sym)}" ${sym ? '' : 'disabled'} title="设为重点监控：实时盯这只股票的 B/S 买点与卖点">${ICONS.focus}${state.focusSettings && (state.focusSettings.symbols || []).some((x) => x.symbol === sym) ? '重点监控中' : '设为重点'}</button>
         <button class="btn btn-secondary btn-sm" data-action="stock-refresh" ${d ? '' : 'disabled'}>${ICONS.refresh}刷新</button>
         <span id="stockAutoStatus" class="intra-auto-status"></span>
       </div>
@@ -2088,15 +2088,54 @@ function focusAutoLabel(sec) {
   if (sec === 60) return '1 分钟';
   return sec + ' 秒';
 }
-function focusEventKey(ev, day) {
-  return `${day || ''}|${ev.time || ''}|${ev.type || ''}`;
+function focusEventKey(symbol, day, ev) {
+  return `${symbol || ''}|${day || ''}|${ev.time || ''}|${ev.type || ''}`;
+}
+function focusSymbols() {
+  return ((state.focusSettings || {}).symbols) || [];
+}
+function focusSelected() {
+  const list = focusSymbols();
+  const sel = (state.focusSettings || {}).selected || '';
+  if (sel && list.some((x) => x.symbol === sel)) return sel;
+  return list.length ? list[0].symbol : '';
+}
+function focusStockEntry(sym) {
+  const stocks = (state.focus && state.focus.stocks) || [];
+  return stocks.find((x) => x.symbol === sym) || null;
+}
+function focusSelectedName(sym) {
+  const item = focusSymbols().find((x) => x.symbol === sym);
+  const ent = focusStockEntry(sym);
+  return (ent && ent.ok && ent.detail && ent.detail.name) || (item && item.name) || (ent && ent.name) || '';
 }
 function renderFocusAlertHost() {
   const host = document.getElementById('focusAlertHost');
   if (!host) return;
   const alerts = state.focusAlerts || [];
   host.innerHTML = alerts.map((a) => {
-    const ev = a.ev || {};
+    if (a.items && a.items.length > 1) {
+      const n = a.items.length;
+      const lines = a.items.slice(0, 4).map((it) => {
+        const ev = it.event || {};
+        const isB = ev.type === 'B';
+        return `<div class="focus-alert-line"><span class="focus-alert-mini ${isB ? 'is-b' : 'is-s'}">${isB ? 'B' : 'S'}</span><b>${esc(it.name || '')} ${esc(it.symbol || '')}</b> · ${esc(ev.time || '')} @${ev.price != null ? Number(ev.price).toFixed(2) : '—'} · ${esc(ev.reason || '')}</div>`;
+      }).join('');
+      const more = n > 4 ? `<div class="focus-alert-sub">另有 ${n - 4} 只触发，进入页面查看</div>` : '';
+      const hasB = a.items.some((x) => (x.event || {}).type === 'B');
+      const hasS = a.items.some((x) => (x.event || {}).type === 'S');
+      const cls = hasB && hasS ? 'focus-alert-multi' : (hasB ? 'focus-alert-b' : 'focus-alert-s');
+      return `<div class="focus-alert focus-alert-many ${cls}">
+          <span class="focus-alert-badge">${n}</span>
+          <div class="focus-alert-main">
+            <div class="focus-alert-title">重点监控：${n} 只股票触发新 B/S 信号</div>
+            <div class="focus-alert-lines">${lines}${more}</div>
+          </div>
+          <button class="btn btn-secondary btn-sm" data-action="focus-alert-view">查看</button>
+          <button class="xq-link" data-action="focus-alert-close" data-key="${esc(a.key)}">知道了</button>
+        </div>`;
+    }
+    const ev = a.event || a.ev || {};
     const isB = ev.type === 'B';
     return `<div class="focus-alert ${isB ? 'focus-alert-b' : 'focus-alert-s'}">
         <span class="focus-alert-badge">${isB ? 'B' : 'S'}</span>
@@ -2150,17 +2189,24 @@ function playFocusBeep(type) {
   } catch (e) { /* 音频播放失败不影响提醒 */ }
 }
 function onFocusNewEvents(d) {
-  const detail = d.detail || {};
-  const symbol = detail.symbol || (d.settings && d.settings.symbol) || '';
-  const name = detail.name || (d.settings && d.settings.name) || '';
-  const date = detail.date || '';
-  (d.new_events || []).forEach((ev) => {
-    const key = `${symbol}|${date}|${ev.time}|${ev.type}`;
+  const items = d.new_events || [];
+  if (!items.length) return;
+  if (items.length === 1) {
+    const it = items[0];
+    const ev = it.event || {};
+    const key = `${it.symbol}|${it.date || ''}|${ev.time || ''}|${ev.type || ''}`;
     state.focusAlerts = (state.focusAlerts || []).filter((a) => a.key !== key);
-    state.focusAlerts.unshift({ key, symbol, name, ev });
-    state.focusUnseen = true;
-    if (state.focusSettings && state.focusSettings.sound) playFocusBeep(ev.type);
-  });
+    state.focusAlerts.unshift({ key, symbol: it.symbol, name: it.name, event: ev });
+  } else {
+    const key = `multi|${items.map((x) => `${x.symbol}-${(x.event || {}).time || ''}-${(x.event || {}).type || ''}`).join(',')}`;
+    state.focusAlerts = (state.focusAlerts || []).filter((a) => a.key !== key);
+    state.focusAlerts.unshift({ key, items });
+  }
+  state.focusUnseen = true;
+  if (state.focusSettings && state.focusSettings.sound) {
+    const first = (items[0].event || {}).type === 'B' ? 'B' : 'S';
+    playFocusBeep(first);
+  }
   if ((state.focusAlerts || []).length > 3) state.focusAlerts = state.focusAlerts.slice(0, 3);
   renderFocusAlertHost();
   updateNavFocusDot();
@@ -2168,7 +2214,7 @@ function onFocusNewEvents(d) {
 function focusAutoStatusText() {
   const iv = state.focusIv;
   const settings = state.focusSettings || {};
-  if (!settings.symbol) return { text: '', cls: '' };
+  if (!(settings.symbols || []).length) return { text: '', cls: '' };
   if (state.focusBusy) return { text: '正在刷新…', cls: 'wait' };
   if (!iv) return { text: '手动刷新（未开启自动刷新）', cls: '' };
   if (state.focusAutoError) {
@@ -2193,7 +2239,7 @@ function updateFocusAutoUI() {
   const btn = document.getElementById('btnFocusRefresh');
   if (btn) {
     const settings = state.focusSettings || {};
-    btn.disabled = !!state.focusBusy || !settings.symbol;
+    btn.disabled = !!state.focusBusy || !(settings.symbols || []).length;
     const lbl = document.getElementById('focusRefreshLbl');
     if (lbl) lbl.textContent = state.focusBusy ? '刷新中…' : '立即刷新';
   }
@@ -2207,7 +2253,7 @@ async function focusTick() {
   if (!state.focusBootReady) return;
   const iv = state.focusIv;
   const settings = state.focusSettings || {};
-  if (!iv || !settings.symbol) return;
+  if (!iv || !(settings.symbols || []).length) return;
   if (state.focusBusy || state.focusAutoPending) return;
   const sess = state.focusSession || {};
   if (!sess.allowed) {
@@ -2238,7 +2284,7 @@ async function loadFocusBoot() {
     state.focusSession = d.session || state.focusSession;
     state.focusBootReady = true;
     const settings = state.focusSettings || {};
-    if (settings.symbol && (state.focusSession || {}).allowed && state.focusIv && !state.focusNextAt) {
+    if ((settings.symbols || []).length && (state.focusSession || {}).allowed && state.focusIv && !state.focusNextAt) {
       state.focusNextAt = Date.now() + 800;
     }
     ensureFocusTicker();
@@ -2263,7 +2309,12 @@ async function runFocusRefresh(auto) {
     if (d && d.ok) {
       state.focus = d;
       state.focusError = '';
-      state.focusNewKeys = new Set((d.new_events || []).map((ev) => focusEventKey(ev, (d.detail || {}).date)));
+      const newKeys = new Set();
+      (d.new_events || []).forEach((it) => {
+        const ev = it.event || {};
+        newKeys.add(`${it.symbol}|${it.date || ''}|${ev.time || ''}|${ev.type || ''}`);
+      });
+      state.focusNewKeys = newKeys;
       state.focusFeishuNote = (d.feishu && d.feishu.error) ? d.feishu.error : ((d.feishu && d.feishu.sent) ? `已推送飞书（${d.feishu.sent} 条）` : '');
       if (d.new_events && d.new_events.length) onFocusNewEvents(d);
       const sess = state.focusSession || {};
@@ -2273,11 +2324,11 @@ async function runFocusRefresh(auto) {
       state.focusError = msg;
       if (auto) state.focusAutoError = '自动刷新失败：' + msg;
       else toast(msg, 'warn');
+      if (d && d.settings) state.focusSettings = d.settings;
+      if (d && Array.isArray(d.stocks) && d.stocks.length) state.focus = d;
+      else if (d && d.code === 'no_symbol') state.focus = null;
+      state.focusNewKeys = new Set();
       state.focusNextAt = (state.focusIv && (state.focusSession || {}).allowed) ? Date.now() + state.focusIv * 1000 : 0;
-      if (d && d.code === 'no_symbol') {
-        state.focusSettings = d.settings || state.focusSettings;
-        state.focus = null;
-      }
     }
   } catch (e) {
     state.focusError = '刷新失败：' + e.message;
@@ -2307,20 +2358,19 @@ async function setFocusStock(q) {
   try {
     const res = await api('/api/focus/set', { method: 'POST', body: JSON.stringify({ q: query }) });
     state.focusSettings = res.settings;
-    state.focus = null;
     state.focusError = '';
     state.focusAutoError = '';
     state.focusSearchDraft = '';
     state.focusSuggestions = [];
-    state.focusAlerts = [];
     state.focusNewKeys = new Set();
     state.focusFeishuNote = '';
     state.focusUnseen = false;
     state.focusNextAt = 0;
     state.focusSessionCheckAt = 0;
-    renderFocusAlertHost();
     updateNavFocusDot();
-    toast(`已设为重点监控：${res.settings.name || ''} ${res.settings.symbol}`.trim(), 'ok');
+    const sym = res.settings.selected || '';
+    const item = (res.settings.symbols || []).find((x) => x.symbol === sym) || {};
+    toast(`已加入重点监控：${item.name || ''} ${sym}`.trim(), 'ok');
     if (!focusTabActive()) await navigate('focus');
     else await runFocusRefresh(true);
     return true;
@@ -2331,6 +2381,44 @@ async function setFocusStock(q) {
     else toast(state.focusError, 'err');
     return false;
   }
+}
+async function removeFocusStock(sym) {
+  if (!sym) return;
+  try {
+    const res = await api('/api/focus/settings', { method: 'POST', body: JSON.stringify({ remove: sym }) });
+    state.focusSettings = res.settings;
+    state.focusError = '';
+    state.focusAutoError = '';
+    state.focusAlerts = (state.focusAlerts || []).filter((a) => a.symbol !== sym);
+    renderFocusAlertHost();
+    if (state.focus && Array.isArray(state.focus.stocks)) {
+      state.focus = { ...state.focus, stocks: state.focus.stocks.filter((x) => x.symbol !== sym) };
+    }
+    state.focusNewKeys = new Set([...state.focusNewKeys].filter((k) => !k.startsWith(sym + '|')));
+    toast(`已移除重点监控：${sym}`, 'ok');
+    if (focusSymbols().length) {
+      await runFocusRefresh(true);
+    } else {
+      state.focus = null;
+      state.focusNextAt = 0;
+      if (focusTabActive()) renderFocus();
+      else if (state.page === 'bsmon') renderBsMon();
+    }
+  } catch (e) {
+    toast('移除失败：' + e.message, 'err');
+  }
+}
+function selectFocusStock(sym) {
+  const list = focusSymbols();
+  if (!list.some((x) => x.symbol === sym)) return;
+  const cur = (state.focusSettings && state.focusSettings.selected) || '';
+  if (cur === sym) {
+    if (focusTabActive()) return;
+    renderFocus();
+  }
+  state.focusSettings = { ...(state.focusSettings || {}), selected: sym };
+  if (focusTabActive()) renderFocus();
+  api('/api/focus/settings', { method: 'POST', body: JSON.stringify({ select: sym }) }).catch(() => {});
 }
 async function clearFocus() {
   try {
@@ -2348,7 +2436,7 @@ async function clearFocus() {
     renderFocusAlertHost();
     updateNavFocusDot();
     if (focusTabActive()) renderFocus();
-    toast('已取消重点监控', 'ok');
+    toast('已清空全部重点监控', 'ok');
   } catch (e) { toast('取消失败：' + e.message, 'err'); }
 }
 async function saveFocusSetting(patch) {
@@ -2383,9 +2471,10 @@ async function enterFocus() {
   if (!focusTabActive()) return;
   ensureFocusTicker();
   renderFocus();
-  const settings = state.focusSettings || {};
-  if (settings.symbol && !state.focusBusy) {
+  if (focusSymbols().length && !state.focusBusy) {
     await runFocusRefresh(true);
+  } else if (focusTabActive()) {
+    updateFocusAutoUI();
   }
 }
 function focusQuickChips() {
@@ -2399,18 +2488,65 @@ function focusQuickChips() {
   if (!items.length) return '';
   return `<div class="chips stock-chips" id="focusQuickChips"><span class="sub">盘中预选快速设置：</span>${items.map((s) => `<button class="chip stock-chip" data-action="focus-suggestion" data-symbol="${esc(s.symbol)}">${esc(s.symbol)} ${esc(s.name || '')}</button>`).join('')}</div>`;
 }
+function focusWatchListHTML() {
+  const list = focusSymbols();
+  const settings = state.focusSettings || {};
+  const selected = focusSelected();
+  const entries = (state.focus && state.focus.stocks) || [];
+  const bySym = {};
+  entries.forEach((e) => { bySym[e.symbol] = e; });
+  const cards = list.map((item) => {
+    const sym = item.symbol;
+    const ent = bySym[sym];
+    const det = ent && ent.ok ? ent.detail : null;
+    const q = (det && det.quote) || {};
+    const name = (det && det.name) || item.name || '';
+    const evs = (det && det.events) || [];
+    const latest = evs.length ? evs[evs.length - 1] : null;
+    const cls = signClass(q.change_rate);
+    let evHTML;
+    if (ent && !ent.ok) {
+      evHTML = `<span class="focus-watch-err" title="${esc(ent.error || '')}">行情获取失败</span>`;
+    } else if (latest) {
+      evHTML = `<span class="bs-tag ${latest.type === 'B' ? 'bs-b' : 'bs-s'}">${latest.type}</span><span class="focus-watch-evt-t">${esc(latest.time)}</span><span class="focus-watch-evt-r">${esc((latest.reason || '').slice(0, 14))}</span>`;
+    } else if (!ent) {
+      evHTML = '<span class="focus-watch-pending">等待刷新…</span>';
+    } else {
+      evHTML = '<span class="focus-watch-none">今日暂无 B/S</span>';
+    }
+    const isNewEvt = !!(latest && state.focusNewKeys.has(focusEventKey(sym, det ? det.date : '', latest)));
+    return `<div class="focus-watch-item ${sym === selected ? 'active' : ''}${isNewEvt ? ' has-new' : ''}" data-action="focus-select" data-symbol="${esc(sym)}" title="点击查看 ${esc(name)} ${esc(sym)} 的分时与 B/S">
+        <div class="focus-watch-top">
+          <span class="focus-watch-name">${esc(name || '—')}</span><span class="focus-watch-code">${esc(sym)}</span>
+          <button class="focus-watch-remove" data-action="focus-remove" data-symbol="${esc(sym)}" title="移除 ${esc(sym)}" aria-label="移除 ${esc(sym)}">×</button>
+        </div>
+        <div class="focus-watch-mid">
+          <span class="focus-watch-price ${cls}">${q.price != null ? Number(q.price).toFixed(2) : '—'}</span>
+          <span class="focus-watch-chg ${cls}">${q.change_rate != null ? fmtPctNum(q.change_rate) : ''}</span>
+        </div>
+        <div class="focus-watch-evt">${isNewEvt ? '<span class="tag tag-new">新</span>' : ''}${evHTML}</div>
+      </div>`;
+  }).join('');
+  return `<div class="card focus-watch-card">
+      <div class="focus-watch-head">
+        <div class="card-title">重点监控列表 <span class="sub">已监控 ${list.length} / ${settings.max_watch || 10} 只 · 点击卡片切换查看 · 全局同时监控</span></div>
+        <button class="btn btn-secondary btn-sm" data-action="focus-clear" title="清空全部重点监控股票">清空全部</button>
+      </div>
+      <div class="focus-watch-grid">${cards}</div>
+    </div>`;
+}
 function renderFocus() {
   const view = $('#view');
   if (!view) return;
   const settings = state.focusSettings || {};
   const sess = state.focusSession || {};
-  const symbol = settings.symbol || '';
+  const symbols = focusSymbols();
+  const selected = focusSelected();
   const busy = !!state.focusBusy;
-  const d = (state.focus && state.focus.detail && state.focus.detail.symbol === symbol) ? state.focus.detail : null;
   const top = `<div class="ops">
       <div class="ops-left">
         <div class="ops-title">个股重点监控 <span class="pill ${sess.allowed ? 'amber' : ''}">${esc(sess.phase || (sess.allowed ? '交易中' : '非交易时段'))}</span></div>
-        <div class="ops-desc">盯住一只股票的实时分时与统一 B/S 点；新触发买点 B / 卖点 S 时在任意页面顶部弹提醒条，按开关播放提示音或推送飞书。监控全局运行，切换页面不会停止。</div>
+        <div class="ops-desc">同时盯住多只重点股票的实时分时与统一 B/S 点（最多 ${settings.max_watch || 10} 只）；任一只新触发买点 B / 卖点 S 时在任意页面顶部弹提醒条，按开关播放提示音或推送飞书。监控全局运行，切换页面不会停止。</div>
       </div>
       <div class="ops-actions">
         <div class="intra-auto">
@@ -2420,45 +2556,57 @@ function renderFocus() {
           </select>
           <span id="focusAutoStatus" class="intra-auto-status"></span>
         </div>
-        <button class="btn btn-primary" id="btnFocusRefresh" data-action="focus-refresh" ${(busy || !symbol) ? 'disabled' : ''}>${ICONS.refresh}<span id="focusRefreshLbl">${busy ? '刷新中…' : '立即刷新'}</span></button>
+        <button class="btn btn-primary" id="btnFocusRefresh" data-action="focus-refresh" ${(busy || !symbols.length) ? 'disabled' : ''}>${ICONS.refresh}<span id="focusRefreshLbl">${busy ? '刷新中…' : '立即刷新'}</span></button>
       </div>
     </div>`;
 
   const searchCard = `<div class="card focus-search-card">
       <div class="focus-search-row">
-        <div class="search-wrap focus-search-wrap">${ICONS.search}<input class="search" id="focusSearch" placeholder="输入代码或名称，如 301053 或 远信工业" value="${esc(state.focusSearchDraft || '')}" autocomplete="off" /></div>
-        <button class="btn btn-primary btn-sm" data-action="focus-set">${symbol ? '换股 / 设为重点' : '设为重点监控'}</button>
-        ${symbol ? '<button class="btn btn-secondary btn-sm" data-action="focus-clear" title="取消当前重点监控股票">取消重点</button>' : ''}
-        <span class="sub focus-current">${symbol ? `当前重点：${esc(settings.name || '')} ${esc(symbol)}` : '尚未设置重点监控股票'}</span>
+        <div class="search-wrap focus-search-wrap">${ICONS.search}<input class="search" id="focusSearch" placeholder="输入代码或名称添加重点股票（最多 ${settings.max_watch || 10} 只）" value="${esc(state.focusSearchDraft || '')}" autocomplete="off" /></div>
+        <button class="btn btn-primary btn-sm" data-action="focus-set">${symbols.length ? '添加 / 切换重点' : '添加重点股票'}</button>
+        <span class="sub focus-current">${symbols.length ? `已监控 ${symbols.length} 只 · 当前查看：${esc(focusSelectedName(selected))} ${esc(selected)}` : '尚未添加重点监控股票'}</span>
       </div>
       ${(state.focusSuggestions && state.focusSuggestions.length) ? `<div class="chips stock-chips" id="focusSugChips"><span class="sub">匹配到多只，请选择：</span>${state.focusSuggestions.map((x) => `<button class="chip stock-chip" data-action="focus-suggestion" data-symbol="${esc(x.symbol)}">${esc(x.symbol)} ${esc(x.name)}</button>`).join('')}</div>` : ''}
       ${focusQuickChips()}
     </div>`;
 
   const banners = [];
-  if (!sess.allowed && (symbol || state.focusError)) {
+  if (!sess.allowed && (symbols.length || state.focusError)) {
     banners.push(`<div class="intra-banner">${ICONS.info}<span>${esc(sess.message || '当前不在交易时段')}；自动监控已暂停，仍可手动刷新查看最近一个交易日的分时与 B/S 记录。</span></div>`);
   }
   if (state.focusError) banners.push(`<div class="intra-banner bsmon-err">${ICONS.info}<span>${esc(state.focusError)}</span></div>`);
-  if (symbol && state.focusFeishuNote) banners.push(`<div class="intra-banner focus-feishu-note">${ICONS.info}<span>${esc(state.focusFeishuNote)}</span></div>`);
+  if (symbols.length && state.focusFeishuNote) banners.push(`<div class="intra-banner focus-feishu-note">${ICONS.info}<span>${esc(state.focusFeishuNote)}</span></div>`);
 
   let body = '';
-  if (!symbol) {
+  if (!symbols.length) {
     body = `<div class="card empty-state">
         <div class="empty-ico">${ICONS.focus}</div>
-        <div class="big">还没有设置重点监控股票</div>
-        <div style="margin-bottom:12px">在上方输入 6 位代码或名称，点「设为重点监控」；设置后会从建立基线开始监控，新触发的 B/S 会在任意页面顶部提醒。</div>
-        <div class="hint" style="max-width:660px;margin:0 auto;line-height:1.8">也可以在「个股走势」「盘中预选」「B/S 监控」里点股票旁的「重点」快速设为重点监控。设置会被记住，下次打开软件自动恢复监控。</div>
+        <div class="big">还没有添加重点监控股票</div>
+        <div style="margin-bottom:12px">在上方输入 6 位代码或名称，点「添加重点股票」；可以连续添加多只（最多 ${settings.max_watch || 10} 只），设置后从建立基线开始全局监控，任一只新触发 B/S 都会在任意页面顶部提醒。</div>
+        <div class="hint" style="max-width:680px;margin:0 auto;line-height:1.8">也可以在「个股走势」「盘中预选」「B/S 监控」里点股票旁的「重点」快速加入；列表与提示音 / 飞书开关会被记住。<br>同一轮多只触发时提醒条合并为一条、提示音只响一次；每只股票独立建立基线，新增或移除某一只不会影响其他股票的监控。</div>
       </div>`;
-  } else if (!d && (busy || !state.focusError)) {
-    body = `<div class="card loading-box"><div class="spinner dark"></div><div>加载重点监控行情…</div></div>`;
-  } else if (!d) {
-    body = `<div class="card empty-state"><div class="big">暂无该股票的实时数据</div><div>${esc(state.focusError || '点击「立即刷新」重试，或换一只股票。')}</div></div>`;
   } else {
-    body = focusDetailHTML(d, settings);
+    const ent = focusStockEntry(selected);
+    const detail = ent && ent.ok ? ent.detail : null;
+    const stockErr = ent && !ent.ok ? (ent.error || '实时行情获取失败') : '';
+    let detailHtml = '';
+    if (stockErr) {
+      detailHtml = `<div class="card empty-state"><div class="big">${esc(focusSelectedName(selected))} ${esc(selected)} 行情获取失败</div><div style="margin-bottom:12px">${esc(stockErr)}</div><div class="chips" style="justify-content:center"><button class="btn btn-primary btn-sm" data-action="focus-refresh">重试刷新</button><button class="btn btn-secondary btn-sm" data-action="focus-remove" data-symbol="${esc(selected)}">移除该股票</button></div></div>`;
+    } else if (!detail && (busy || !state.focusError)) {
+      detailHtml = `<div class="card loading-box"><div class="spinner dark"></div><div>加载重点监控行情…</div></div>`;
+    } else if (!detail) {
+      detailHtml = `<div class="card empty-state"><div class="big">暂无该股票的实时数据</div><div style="margin-bottom:12px">${esc(state.focusError || '点击「立即刷新」重试，或切换 / 添加其他股票。')}</div><div class="chips" style="justify-content:center"><button class="btn btn-primary btn-sm" data-action="focus-refresh">立即刷新</button></div></div>`;
+    } else {
+      detailHtml = focusDetailHTML(detail, settings);
+    }
+    body = `${focusWatchListHTML()}${detailHtml}`;
   }
   view.innerHTML = `<div class="inner">${bsmonTabBar()}${top}${searchCard}${banners.join('')}${body}</div>`;
-  if (d) drawStockMinute(d, 'focusMinuteSvg', 'focusMinuteRead');
+  const detailNow = (() => {
+    const ent = focusStockEntry(selected);
+    return ent && ent.ok ? ent.detail : null;
+  })();
+  if (detailNow) drawStockMinute(detailNow, 'focusMinuteSvg', 'focusMinuteRead');
   updateFocusAutoUI();
 }
 function focusDetailHTML(d, settings) {
@@ -2482,7 +2630,7 @@ function focusDetailHTML(d, settings) {
   const newKeys = state.focusNewKeys || new Set();
   const timeline = evs.length
     ? evs.slice().reverse().map((e) => {
-        const isNew = newKeys.has(focusEventKey(e, d.date));
+        const isNew = newKeys.has(focusEventKey(d.symbol, d.date, e));
         const isB = e.type === 'B';
         return `<div class="focus-tl-item ${isB ? 'focus-tl-b' : 'focus-tl-s'}${isNew ? ' is-new' : ''}">
             <span class="bs-tag ${isB ? 'bs-b' : 'bs-s'}">${e.type}</span>
@@ -2502,7 +2650,7 @@ function focusDetailHTML(d, settings) {
       <div class="stock-head">
         <div class="stock-head-main">
           <div class="stock-title-line">
-            <span class="stock-name">${esc(d.name || settings.name || '')}</span><span class="stock-code">${esc(d.symbol || '')}</span>
+            <span class="stock-name">${esc(d.name || focusSelectedName(d.symbol) || '')}</span><span class="stock-code">${esc(d.symbol || '')}</span>
             <span class="tag tag-overlap focus-tag" title="当前正在重点监控">重点监控中</span>
             ${statusPill}
           </div>
@@ -2531,7 +2679,7 @@ function focusDetailHTML(d, settings) {
           <div class="card-body focus-tl">${timeline}</div>
         </div>
         <div class="card">
-          <div class="card-head" style="padding-bottom:2px"><div class="card-title">提醒方式 <span class="sub">仅对本股票 · 全局生效</span></div></div>
+          <div class="card-head" style="padding-bottom:2px"><div class="card-title">提醒方式 <span class="sub">对全部 ${(settings.symbols || []).length} 只重点股生效</span></div></div>
           <div class="card-body">
             <div class="focus-set-row">
               <div><div class="focus-set-label">页面醒目提示</div><div class="focus-set-desc">新触发时任意页面顶部弹红 / 绿提醒条，侧栏「重点监控」显示红点</div></div>
@@ -2546,7 +2694,7 @@ function focusDetailHTML(d, settings) {
               <label class="switch light" title="飞书推送开关"><input type="checkbox" id="focusFeishuChk" ${settings.feishu ? 'checked' : ''}><span class="track"></span></label>
             </div>
             ${webhookNote}
-            <div class="hint" style="margin-top:8px;line-height:1.7">自动监控只在交易时段运行（页面不在本模块也会继续监控）；非交易时段、手动档或未设置股票时暂停。监控记录仅保存在内存中，不写库、不推选股记录。</div>
+            <div class="hint" style="margin-top:8px;line-height:1.7">自动监控同时对本列表全部股票运行（页面不在本模块也会继续监控）；非交易时段、手动档或未添加股票时暂停。同一轮多只触发时提醒条合并、提示音只响一次；飞书按每只股票的新触发分别推送。监控基线仅保存在内存中，不写库、不推选股记录。</div>
           </div>
         </div>
       </div>
@@ -3662,13 +3810,17 @@ async function handleAction(action, el) {
     case 'set-focus': {
       const sym = (el.dataset.symbol || '').trim();
       if (!sym) break;
-      const cur = (state.focusSettings || {}).symbol || '';
-      if (sym === cur) {
-        if (!focusTabActive()) await navigate('focus');
-        else toast('已在重点监控该股票', 'ok');
-        break;
-      }
       await setFocusStock(sym);
+      break;
+    }
+    case 'focus-select': {
+      const sym = (el.dataset.symbol || '').trim();
+      if (sym) selectFocusStock(sym);
+      break;
+    }
+    case 'focus-remove': {
+      const sym = (el.dataset.symbol || '').trim();
+      if (sym) await removeFocusStock(sym);
       break;
     }
     case 'intraday-filter': {

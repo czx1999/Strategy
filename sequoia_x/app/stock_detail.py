@@ -95,6 +95,30 @@ def resolve_symbol(query: str) -> tuple[str | None, list[dict[str, str]]]:
     raise StockLookupError(f"未找到股票「{raw}」，请输入 6 位代码或名称中的关键字")
 
 
+def _infer_vol_unit(raw_rows: list[Any]) -> float:
+    """按「成交额 / 累计成交量 ≈ 价格」判断分时成交量单位：手(×100) 还是股(×1)。
+
+    腾讯接口不同板块单位不一致（例如 688 科创板累计量为股，主板为手），
+    不判断会让均价、成交量与 B/S 量能计算错位。
+    """
+    votes = {1.0: 0, 100.0: 0}
+    for row in raw_rows[:12]:
+        parts = str(row).split()
+        if len(parts) < 4:
+            continue
+        try:
+            p = float(parts[1])
+            cum = float(parts[2])
+            amt = float(parts[3])
+        except ValueError:
+            continue
+        if p <= 0 or cum <= 0 or amt <= 0:
+            continue
+        per = amt / cum
+        votes[1.0 if abs(per - p) <= abs(per - p * 100.0) else 100.0] += 1
+    return 1.0 if votes[1.0] > votes[100.0] else 100.0
+
+
 def _fetch_minute(symbol: str) -> dict[str, Any]:
     code = market_code(symbol)
     last_err: Exception | None = None
@@ -143,6 +167,7 @@ def _fetch_minute(symbol: str) -> dict[str, Any]:
         else ""
     )
 
+    unit = _infer_vol_unit(raw_rows)
     minutes: list[dict[str, Any]] = []
     prev_cum = 0.0
     last_price = price
@@ -153,14 +178,16 @@ def _fetch_minute(symbol: str) -> dict[str, Any]:
         hhmm = parts[0]
         if not re.fullmatch(r"\d{4}", hhmm):
             continue
+        if hhmm > "1500":
+            continue
         p = _to_float(parts[1])
         cum_lots = _to_float(parts[2])
         cum_amt = _to_float(parts[3]) if len(parts) > 3 else 0.0
         if p <= 0:
             continue
-        vol_shares = max(0.0, (cum_lots - prev_cum) * 100.0)
+        vol_shares = max(0.0, (cum_lots - prev_cum) * unit)
         prev_cum = max(prev_cum, cum_lots)
-        avg = (cum_amt / (cum_lots * 100.0)) if cum_lots > 0 and cum_amt > 0 else p
+        avg = (cum_amt / (cum_lots * unit)) if cum_lots > 0 and cum_amt > 0 else p
         minutes.append(
             {
                 "time": f"{hhmm[:2]}:{hhmm[2:]}",
@@ -168,7 +195,7 @@ def _fetch_minute(symbol: str) -> dict[str, Any]:
                 "price": round(p, 3),
                 "avg": round(avg, 3),
                 "vol": round(vol_shares, 0),
-                "cum_vol": round(cum_lots * 100.0, 0),
+                "cum_vol": round(cum_lots * unit, 0),
             }
         )
         last_price = p
@@ -189,7 +216,7 @@ def _fetch_minute(symbol: str) -> dict[str, Any]:
         raise RuntimeError(f"{symbol} 昨收价缺失，无法计算涨跌幅与 B/S 点")
     change = price - prev_close
     change_rate = change / prev_close * 100.0
-    total_vol = prev_cum * 100.0
+    total_vol = prev_cum * unit
     total_amt = _to_float(qt[35].split("/")[2]) if isinstance(qt[35], str) and qt[35].count("/") >= 2 else 0.0
     if total_amt <= 0:
         total_amt = total_vol * (sum(m["price"] for m in minutes) / len(minutes))

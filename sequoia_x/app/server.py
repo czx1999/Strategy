@@ -33,7 +33,7 @@ from sequoia_x.app import (
     version_check,
 )
 
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.7.0"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -410,6 +410,8 @@ class Handler(BaseHTTPRequestHandler):
                             sound=(bool(body["sound"]) if "sound" in body else None),
                             feishu=(bool(body["feishu"]) if "feishu" in body else None),
                             clear=bool(body.get("clear")),
+                            remove=(str(body["remove"]).strip() if body.get("remove") else None),
+                            select=(str(body["select"]).strip() if body.get("select") is not None else None),
                         )
                     )
                 except Exception as exc:  # noqa: BLE001

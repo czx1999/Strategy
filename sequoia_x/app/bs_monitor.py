@@ -114,7 +114,17 @@ def _parse_qt_text(text: str, out: dict[str, dict[str, Any]]) -> None:
         prev_close = _to_num(parts[4])
         if price <= 0 or prev_close <= 0:
             continue
-        vol_lots = _to_num(parts[6]) or _to_num(parts[36])
+        vol_raw = _to_num(parts[6]) or _to_num(parts[36])
+        amount = 0.0
+        seg = str(parts[35] or "")
+        if seg.count("/") >= 2:
+            amount = _to_num(seg.split("/")[2])
+        if amount <= 0:
+            amount = _to_num(parts[37]) * 10000.0
+        unit = 1.0
+        if vol_raw > 0 and amount > 0 and price > 0:
+            per = amount / vol_raw
+            unit = 100.0 if abs(per - price * 100.0) < abs(per - price) else 1.0
         t = str(parts[30] or "").strip()
         quote_time = f"{t[8:10]}:{t[10:12]}:{t[12:14]}" if len(t) >= 14 else ""
         out[symbol] = {
@@ -126,8 +136,8 @@ def _parse_qt_text(text: str, out: dict[str, dict[str, Any]]) -> None:
             "high": _to_num(parts[33]),
             "low": _to_num(parts[34]),
             "change_rate": _to_num(parts[32]),
-            "volume": max(0.0, vol_lots * 100.0),
-            "amount": _to_num(parts[37]) * 10000.0,
+            "volume": max(0.0, vol_raw * unit),
+            "amount": amount,
             "quote_time": quote_time,
         }
 

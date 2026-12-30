@@ -1,9 +1,9 @@
-"""重点监控：盯住单只股票的实时 B/S 买点 / 卖点，新触发时返回给前端提醒并按开关推飞书。
+"""重点监控：同时盯住多只股票的实时 B/S 买点 / 卖点，新触发时返回给前端提醒并按开关推飞书。
 
-- 配置（股票代码/名称、提示音、飞书推送）保存在数据目录 focus.json；
-- 每次 refresh() 复用 stock_detail 的实时分时 / 报价 / 统一 B/S 事件，与上一轮已见事件比较，
-  只把新增事件当作新触发；
-- 首次刷新、换股、跨交易日或间隔超过 5 分钟只建立基线，不把历史事件当新提醒；
+- 配置（重点股票列表、当前查看股票、提示音、飞书推送）保存在数据目录 focus.json；
+  兼容旧版单只字段 symbol，首次读取自动迁移成 symbols 列表。
+- 每次 refresh() 并发获取列表中每只股票的实时分时 / 报价 / 统一 B/S 事件，与各自上一轮已见事件比较，
+  只把新增事件当作新触发；每只股票独立建立基线，首次加入、跨交易日或间隔超过 5 分钟只建立基线不误报。
 - 飞书推送复用 config.json 里已配置的 Webhook（与选股推送同一机器人），失败只返回说明不抛异常。
 """
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -19,11 +20,11 @@ import requests
 
 from sequoia_x.app import intraday, paths, state, stock_detail
 
-_DEFAULT_SETTINGS: dict[str, Any] = {"symbol": "", "name": "", "sound": True, "feishu": False}
+MAX_WATCH = 10
 _BASELINE_GAP_SEC = 300.0
 _REFRESH_LOCK = threading.Lock()
 _LOCK = threading.Lock()
-_MON: dict[str, Any] = {"symbol": "", "day": "", "keys": set(), "ts": 0.0}
+_MON: dict[str, dict[str, Any]] = {}
 
 
 def _now_ts() -> float:
@@ -31,9 +32,15 @@ def _now_ts() -> float:
 
 
 def reset_monitor() -> None:
-    """清空本轮已见事件基线（换股 / 取消重点监控 / 测试用）。"""
+    """清空全部股票的事件基线（取消全部监控 / 测试用）。"""
     with _LOCK:
-        _MON.update({"symbol": "", "day": "", "keys": set(), "ts": 0.0})
+        _MON.clear()
+
+
+def reset_symbol(symbol: str) -> None:
+    """移除某只股票的基线状态。"""
+    with _LOCK:
+        _MON.pop(symbol, None)
 
 
 # ── 配置读写 ──
@@ -42,8 +49,30 @@ def _focus_path():
     return paths.data_dir() / "focus.json"
 
 
+def _clean_symbols(raw: Any) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if isinstance(item, dict):
+            sym = str(item.get("symbol") or "").strip()
+            name = str(item.get("name") or "").strip()
+        elif isinstance(item, str):
+            sym, name = item.strip(), ""
+        else:
+            continue
+        if not (sym.isdigit() and len(sym) == 6) or sym in seen:
+            continue
+        seen.add(sym)
+        out.append({"symbol": sym, "name": name})
+        if len(out) >= MAX_WATCH:
+            break
+    return out
+
+
 def load_settings() -> dict[str, Any]:
-    cfg = dict(_DEFAULT_SETTINGS)
+    cfg: dict[str, Any] = {"symbols": [], "selected": "", "sound": True, "feishu": False}
     path = _focus_path()
     if path.exists():
         try:
@@ -51,9 +80,15 @@ def load_settings() -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             data = {}
         if isinstance(data, dict):
-            sym = str(data.get("symbol") or "").strip()
-            cfg["symbol"] = sym if sym.isdigit() and len(sym) == 6 else ""
-            cfg["name"] = str(data.get("name") or "").strip() if cfg["symbol"] else ""
+            if isinstance(data.get("symbols"), list):
+                cfg["symbols"] = _clean_symbols(data["symbols"])
+            elif data.get("symbol"):
+                cfg["symbols"] = _clean_symbols([{"symbol": data.get("symbol"), "name": data.get("name") or ""}])
+            syms = [x["symbol"] for x in cfg["symbols"]]
+            sel = str(data.get("selected") or "").strip()
+            if sel not in syms:
+                sel = syms[0] if syms else ""
+            cfg["selected"] = sel
             if "sound" in data:
                 cfg["sound"] = bool(data["sound"])
             if "feishu" in data:
@@ -65,8 +100,8 @@ def save_settings(cfg: dict[str, Any]) -> None:
     path = _focus_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "symbol": str(cfg.get("symbol") or ""),
-        "name": str(cfg.get("name") or ""),
+        "symbols": _clean_symbols(cfg.get("symbols") or []),
+        "selected": str(cfg.get("selected") or ""),
         "sound": bool(cfg.get("sound", True)),
         "feishu": bool(cfg.get("feishu", False)),
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -76,17 +111,25 @@ def save_settings(cfg: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def _name_of(cfg: dict[str, Any], symbol: str) -> str:
+    for item in cfg.get("symbols") or []:
+        if item["symbol"] == symbol:
+            return item.get("name") or ""
+    return ""
+
+
 def _public(cfg: dict[str, Any]) -> dict[str, Any]:
     try:
         webhook_ok = bool(state.load_config().get("webhook"))
     except Exception:  # noqa: BLE001
         webhook_ok = False
     return {
-        "symbol": cfg.get("symbol", ""),
-        "name": cfg.get("name", ""),
+        "symbols": [{"symbol": x["symbol"], "name": x.get("name") or ""} for x in (cfg.get("symbols") or [])],
+        "selected": cfg.get("selected") or "",
         "sound": bool(cfg.get("sound", True)),
         "feishu": bool(cfg.get("feishu", False)),
         "webhook_configured": webhook_ok,
+        "max_watch": MAX_WATCH,
     }
 
 
@@ -99,10 +142,10 @@ def boot() -> dict[str, Any]:
     return {"ok": True, "settings": _public(load_settings()), "session": session}
 
 
-# ── 设置重点股票 / 开关 ──
+# ── 添加 / 移除 / 选择重点股票与开关 ──
 
 def set_focus(query: str) -> dict[str, Any]:
-    """按代码或名称设置重点监控股票；解析失败抛 stock_detail.StockLookupError。"""
+    """按代码或名称添加（或选中）重点监控股票；解析失败抛 stock_detail.StockLookupError。"""
     symbol, suggestions = stock_detail.resolve_symbol(query)
     if not symbol:
         raise stock_detail.StockLookupError(
@@ -110,30 +153,58 @@ def set_focus(query: str) -> dict[str, Any]:
             suggestions,
         )
     cfg = load_settings()
-    names = {}
-    try:
-        names = stock_detail._stock_names()  # noqa: SLF001
-    except Exception:  # noqa: BLE001
-        pass
-    cfg["symbol"] = symbol
-    cfg["name"] = str(names.get(symbol) or "")
+    items = cfg["symbols"]
+    exists = any(x["symbol"] == symbol for x in items)
+    if not exists:
+        if len(items) >= MAX_WATCH:
+            raise ValueError(f"最多同时监控 {MAX_WATCH} 只重点股票，请先移除部分再添加")
+        names = {}
+        try:
+            names = stock_detail._stock_names()  # noqa: SLF001
+        except Exception:  # noqa: BLE001
+            pass
+        items.append({"symbol": symbol, "name": str(names.get(symbol) or "")})
+        reset_symbol(symbol)
+    cfg["selected"] = symbol
     save_settings(cfg)
-    reset_monitor()
     return _public(cfg)
 
 
-def update_settings(*, sound: bool | None = None, feishu: bool | None = None, clear: bool = False) -> dict[str, Any]:
+def update_settings(
+    *,
+    sound: bool | None = None,
+    feishu: bool | None = None,
+    clear: bool = False,
+    remove: str | None = None,
+    select: str | None = None,
+) -> dict[str, Any]:
     cfg = load_settings()
+    removed = ""
+    cleared = False
     if clear:
-        cfg["symbol"] = ""
-        cfg["name"] = ""
+        cfg["symbols"] = []
+        cfg["selected"] = ""
         reset_monitor()
+        cleared = True
+    if remove:
+        sym = str(remove).strip()
+        before = len(cfg["symbols"])
+        cfg["symbols"] = [x for x in cfg["symbols"] if x["symbol"] != sym]
+        if len(cfg["symbols"]) != before:
+            removed = sym
+            reset_symbol(sym)
+            if cfg["selected"] == sym:
+                cfg["selected"] = cfg["symbols"][0]["symbol"] if cfg["symbols"] else ""
+    if select is not None:
+        sym = str(select).strip()
+        if any(x["symbol"] == sym for x in cfg["symbols"]):
+            cfg["selected"] = sym
     if sound is not None:
         cfg["sound"] = bool(sound)
     if feishu is not None:
         cfg["feishu"] = bool(feishu)
     save_settings(cfg)
-    return {"ok": True, "settings": _public(cfg), "cleared": bool(clear)}
+    return {"ok": True, "settings": _public(cfg), "cleared": cleared, "removed": removed}
 
 
 # ── 飞书卡片 ──
@@ -205,72 +276,127 @@ def refresh() -> dict[str, Any]:
 
 def _do_refresh() -> dict[str, Any]:
     cfg = load_settings()
-    settings = _public(cfg)
     now_ts = _now_ts()
     now = datetime.fromtimestamp(now_ts)
     try:
         session = intraday.session_status(now)
     except Exception:  # noqa: BLE001
         session = {"allowed": False, "phase": "", "message": ""}
+    symbols = list(cfg.get("symbols") or [])
+    settings = _public(cfg)
 
-    def fail(msg: str, code: str = "") -> dict[str, Any]:
-        out: dict[str, Any] = {
+    if not symbols:
+        msg = "尚未添加重点监控股票，请先搜索代码或名称并添加"
+        return {
             "ok": False,
-            "code": code,
+            "code": "no_symbol",
             "error": msg,
             "message": msg,
             "settings": settings,
             "session": session,
-            "detail": None,
+            "stocks": [],
             "new_events": [],
-            "baseline": "",
             "feishu": {"sent": 0, "error": ""},
             "refreshed_at": now.strftime("%Y-%m-%d %H:%M:%S"),
             "ts": round(now_ts, 3),
         }
-        return out
 
-    symbol = str(cfg.get("symbol") or "")
-    if not symbol:
-        return fail("尚未设置重点监控股票，请先搜索代码或名称并点「设为重点监控」", code="no_symbol")
+    sym_list = [x["symbol"] for x in symbols]
 
-    try:
-        detail = stock_detail.get_stock_detail(symbol)
-    except stock_detail.StockLookupError as exc:
-        return fail(str(exc), code="not_found")
-    except Exception as exc:  # noqa: BLE001
-        raw = str(exc)
-        msg = raw if raw.startswith("实时行情获取失败") else f"实时行情获取失败：{raw}"
-        return fail(msg, code="fetch_failed")
+    def fetch(sym: str) -> tuple[str, dict[str, Any] | None, Exception | None]:
+        try:
+            return sym, stock_detail.get_stock_detail(sym), None
+        except Exception as exc:  # noqa: BLE001
+            return sym, None, exc
 
-    day = str(detail.get("date") or now.strftime("%Y-%m-%d"))
-    events = list(detail.get("events") or [])
-    keys = {_event_key(day, e) for e in events}
-    new_events: list[dict[str, Any]] = []
-    baseline = "ok"
+    workers = min(4, len(sym_list))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        fetched = list(ex.map(fetch, sym_list))
 
-    with _LOCK:
-        if _MON["symbol"] != symbol or _MON["day"] != day:
-            baseline = "first" if not _MON["symbol"] else "new_day"
-            _MON.update({"symbol": symbol, "day": day, "keys": set(keys), "ts": now_ts})
-        elif now_ts - float(_MON["ts"] or 0.0) > _BASELINE_GAP_SEC:
-            baseline = "reset"
-            _MON.update({"keys": set(keys), "ts": now_ts})
-        else:
-            prev_keys: set[str] = set(_MON["keys"])
-            new_events = [e for e in events if _event_key(day, e) not in prev_keys]
-            prev_keys.update(keys)
-            _MON.update({"keys": prev_keys, "ts": now_ts})
+    entries: list[dict[str, Any]] = []
+    name_updates: dict[str, str] = {}
+    first_session: dict[str, Any] | None = None
+    any_ok = False
+    first_error = ""
+    for sym, detail, exc in fetched:
+        name = _name_of(cfg, sym)
+        if exc is not None or detail is None:
+            raw = str(exc) if exc is not None else "实时行情获取失败"
+            msg = raw if raw.startswith("实时行情获取失败") else f"实时行情获取失败：{raw}"
+            if not first_error:
+                first_error = msg
+            entries.append(
+                {
+                    "symbol": sym,
+                    "name": name,
+                    "ok": False,
+                    "error": msg,
+                    "detail": None,
+                    "new_events": [],
+                    "baseline": "",
+                    "feishu_sent": 0,
+                    "feishu_error": "",
+                }
+            )
+            continue
+        any_ok = True
+        if not first_session and detail.get("session"):
+            first_session = detail.get("session")
+        day = str(detail.get("date") or now.strftime("%Y-%m-%d"))
+        events = list(detail.get("events") or [])
+        keys = {_event_key(day, e) for e in events}
+        new_events: list[dict[str, Any]] = []
+        baseline = "ok"
+        with _LOCK:
+            mon = _MON.get(sym)
+            if not mon or mon.get("day") != day:
+                baseline = "first" if not mon else "new_day"
+                _MON[sym] = {"day": day, "keys": set(keys), "ts": now_ts}
+            elif now_ts - float(mon.get("ts") or 0.0) > _BASELINE_GAP_SEC:
+                baseline = "reset"
+                mon["keys"] = set(keys)
+                mon["ts"] = now_ts
+            else:
+                prev_keys: set[str] = set(mon.get("keys") or set())
+                new_events = [e for e in events if _event_key(day, e) not in prev_keys]
+                prev_keys.update(keys)
+                mon["keys"] = prev_keys
+                mon["ts"] = now_ts
+        if detail.get("name") and detail.get("name") != name:
+            name_updates[sym] = str(detail["name"])
+            name = str(detail["name"])
+        entries.append(
+            {
+                "symbol": sym,
+                "name": name,
+                "ok": True,
+                "error": "",
+                "detail": detail,
+                "new_events": new_events,
+                "baseline": baseline,
+                "feishu_sent": 0,
+                "feishu_error": "",
+            }
+        )
 
-    # 名称以行情为准回写
-    if detail.get("name") and detail.get("name") != cfg.get("name"):
-        cfg["name"] = str(detail["name"])
+    if name_updates:
+        for item in cfg["symbols"]:
+            if item["symbol"] in name_updates:
+                item["name"] = name_updates[item["symbol"]]
         save_settings(cfg)
-        settings["name"] = cfg["name"]
+        settings = _public(cfg)
+
+    flat_new: list[dict[str, Any]] = []
+    for ent in entries:
+        if not ent["ok"]:
+            continue
+        day = str((ent["detail"] or {}).get("date") or "")
+        for ev in ent["new_events"]:
+            flat_new.append({"symbol": ent["symbol"], "name": ent["name"], "date": day, "event": ev})
 
     feishu_sent = 0
     feishu_error = ""
-    if new_events and settings["feishu"]:
+    if flat_new and settings["feishu"]:
         webhook = ""
         try:
             webhook = str(state.load_config().get("webhook") or "").strip()
@@ -278,25 +404,33 @@ def _do_refresh() -> dict[str, Any]:
             webhook = ""
         if not webhook:
             feishu_error = "尚未配置飞书 Webhook，可在「设置 → 飞书推送」配置"
+            for ent in entries:
+                if ent["new_events"]:
+                    ent["feishu_error"] = feishu_error
         else:
-            for ev in new_events:
-                ok, msg = _send_feishu(webhook, detail, ev)
+            entry_by_sym = {e["symbol"]: e for e in entries if e["ok"]}
+            for item in flat_new:
+                ent = entry_by_sym.get(item["symbol"])
+                if not ent:
+                    continue
+                ok, msg = _send_feishu(webhook, ent["detail"], item["event"])
                 if ok:
                     feishu_sent += 1
+                    ent["feishu_sent"] += 1
                 else:
-                    feishu_error = msg
-                    break
+                    feishu_error = feishu_error or msg
+                    ent["feishu_error"] = msg
 
+    error = "" if any_ok else (first_error or "实时行情获取失败")
     return {
-        "ok": True,
-        "code": "",
-        "error": "",
+        "ok": any_ok,
+        "code": "" if any_ok else "fetch_failed",
+        "error": error,
         "message": "",
         "settings": settings,
-        "session": detail.get("session") or session,
-        "detail": detail,
-        "new_events": new_events,
-        "baseline": baseline,
+        "session": first_session or session,
+        "stocks": entries,
+        "new_events": flat_new,
         "feishu": {"sent": feishu_sent, "error": feishu_error},
         "refreshed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "ts": round(_now_ts(), 3),

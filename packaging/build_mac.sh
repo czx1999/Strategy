@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 PY="${PYTHON:-$ROOT/.venv/bin/python}"
-VERSION="1.6.1"
+VERSION="1.7.0"
 ARCH="$(uname -m)"
 
 if [ ! -x "$PY" ]; then
