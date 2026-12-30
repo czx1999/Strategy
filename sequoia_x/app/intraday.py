@@ -31,15 +31,41 @@ def session_status(now: datetime | None = None) -> dict[str, Any]:
     """当前是否处于可做盘中预选的时段（只判断工作日与时间，不判断节假日）。"""
     now = now or datetime.now()
     t = now.time()
+    trade_date = now.date().isoformat()
     if now.weekday() >= 5:
-        return {"allowed": False, "phase": "休市", "message": "周末休市，盘中预选仅在交易日 9:30–15:00 可用"}
+        return {
+            "allowed": False,
+            "phase": "休市",
+            "message": "周末休市，盘中预选仅在交易日 9:30–15:00 可用",
+            "trade_date": trade_date,
+        }
     if t < dtime(9, 30):
-        return {"allowed": False, "phase": "盘前", "message": "尚未开盘，9:30 开盘后才能使用盘中预选"}
+        return {
+            "allowed": False,
+            "phase": "盘前",
+            "message": "尚未开盘，9:30 开盘后才能使用盘中预选",
+            "trade_date": trade_date,
+        }
     if t > dtime(15, 0):
-        return {"allowed": False, "phase": "收盘后", "message": "已收盘，请使用「仅选股」按完整收盘数据选股"}
+        return {
+            "allowed": False,
+            "phase": "收盘后",
+            "message": "已收盘，请使用「仅选股」按完整收盘数据选股",
+            "trade_date": trade_date,
+        }
     if dtime(11, 30) < t < dtime(13, 0):
-        return {"allowed": True, "phase": "午间休市", "message": "午间休市，当前快照为上午收盘数据"}
-    return {"allowed": True, "phase": "交易中", "message": "交易时段，实时快照持续变化"}
+        return {
+            "allowed": True,
+            "phase": "午间休市",
+            "message": "午间休市，当前快照为上午收盘数据",
+            "trade_date": trade_date,
+        }
+    return {
+        "allowed": True,
+        "phase": "交易中",
+        "message": "交易时段，实时快照持续变化",
+        "trade_date": trade_date,
+    }
 
 
 def get_last() -> dict[str, Any] | None:
@@ -132,11 +158,13 @@ def run_intraday(
 
     progress(5, "获取全市场实时快照")
     emit("获取全市场实时快照（新浪）...", "info")
+    t_snap = time.time()
     if snapshot is None:
         try:
             snapshot = updater._fetch_spot()
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(f"实时行情获取失败：{type(exc).__name__}: {exc}") from exc
+    snapshot_sec = round(time.time() - t_snap, 1)
     if snapshot is None or snapshot.empty:
         raise RuntimeError("实时行情为空，可能行情源暂不可用，请稍后重试")
 
@@ -252,8 +280,10 @@ def run_intraday(
         "trade_date": target,
         "data_date": latest_date,
         "phase": status["phase"],
+        "session": status,
         "source": "sina_spot",
         "duration_sec": duration,
+        "snapshot_sec": snapshot_sec,
         "snapshot_symbols": len(rows),
         "skipped": int(bad),
         "total_matches": total_matches,

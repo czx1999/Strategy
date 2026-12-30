@@ -1,6 +1,6 @@
 # Sequoia-X 选股桌面版
 
-把原来的命令行选股流程做成了一个可以直接安装的桌面软件：本地界面操作、内置行情数据库、自动更新数据、8 个内置策略一键选股、结果表格与雪球链接、一键推送飞书、历史存档与策略回测统计，并新增龙虎榜买卖席位查询、自由组合条件的「我的策略」、盘中预选与版本更新提示。
+把原来的命令行选股流程做成了一个可以直接安装的桌面软件：本地界面操作、内置行情数据库、自动更新数据、8 个内置策略一键选股、结果表格与雪球链接、一键推送飞书、历史存档与策略回测统计，并新增龙虎榜买卖席位查询、自由组合条件的「我的策略」、支持自动刷新的盘中预选与版本更新提示。
 
 > 8 个内置策略默认条件沿用项目原有逻辑，首次启动会写入策略库，之后可随时编辑、删除或恢复默认；自定义策略由用户自行组合条件。龙虎榜为交易所公开披露的买入前五 / 卖出前五席位（非单边前十）。统计与回测为历史复盘，不构成投资建议。
 
@@ -8,7 +8,7 @@
 
 ### macOS
 
-1. 双击打开 `dist/Sequoia-X_1.3.0_arm64.dmg`（Apple 芯片）或对应架构的 dmg。
+1. 双击打开 `dist/Sequoia-X_1.4.0_arm64.dmg`（Apple 芯片）或对应架构的 dmg。
 2. 把 `Sequoia-X` 拖进「应用程序」文件夹。
 3. 首次启动会复制初始行情数据库（约 470MB），只需等待几秒到十几秒。
 4. 如果提示「无法验证开发者」：在「应用程序」里右键点击 `Sequoia-X` → 打开；或到「系统设置 → 隐私与安全性」点击「仍要打开」。也可以在终端执行：
@@ -21,7 +21,7 @@
 
 ### Windows
 
-在 Windows 上构建后会得到 `dist/Sequoia-X_Setup_1.3.0.exe`（Inno Setup 安装包）或免安装的 `dist/Sequoia-X/` 文件夹（双击其中的 `Sequoia-X.exe`）。
+在 Windows 上构建后会得到 `dist/Sequoia-X_Setup_1.4.0.exe`（Inno Setup 安装包）或免安装的 `dist/Sequoia-X/` 文件夹（双击其中的 `Sequoia-X.exe`）。
 
 - 需要系统自带 **Microsoft Edge WebView2 Runtime**（Windows 11 默认已有，Windows 10 一般随 Edge 安装；缺失时到微软官网安装）。
 - 未购买代码签名证书时，SmartScreen 可能提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」。
@@ -36,6 +36,9 @@
 4. **龙虎榜**：按日期查看每日上榜个股，展开查看每个榜单的买入前五 / 卖出前五营业部席位（名称、买入、卖出、净额）；支持按代码/名称/营业部搜索，以及查询单只股票近期上榜记录。数据收盘后约 17:00 披露，缓存于本地 `lhb/`。
 5. **我的策略**：8 个内置策略和自定义策略统一放在同一列表里，全部支持编辑、增删、启停、复制、导出与导入 JSON（RPS 排名、定增公告也已做成条件积木，可自由调整阈值/组合）；删除或改乱后可点「恢复内置默认」重置内置策略（自定义策略保留）。自由组合条件覆盖价格涨跌幅、量能、均线趋势、突破位置、K 线形态、相对强弱、事件等，支持 AND/OR、单条件取反与试跑匹配。启用的策略参与选股、历史存档与飞书推送。
 6. **盘中预选**：交易时段（工作日 9:30–15:00）用全市场实时快照构造当日临时 K 线，按当前时点现价 / 成交量对启用策略即时求值，支持策略筛选、多策略共振筛选与搜索（共振股票同样置顶、高亮并标出「共振 ×N」）；结果仅在内存中展示，不写行情库、不存档历史、不推飞书，仅供收盘前参考，建议 14:30 后复核，收盘后以「仅选股」正式结果为准。
+   - **自动刷新**：右上角可选「手动刷新 / 每 30 秒 / 每 60 秒 / 每 2 分钟」（默认 60 秒，选择会被记住），旁边显示下次刷新倒计时；只在交易时段、页面在前台且没有其他任务运行时自动执行，非交易时段自动暂停，离开页面即停止，切回后重新计时。
+   - **新命中提示**：每次刷新（含手动）会与上一次结果对比，新出现的股票加「新」徽章并淡蓝高亮，结果头显示「本次新增 N 只」；自动刷新保留当前策略筛选、搜索词与输入焦点，且不弹完成提示。
+   - **速度**：全市场实时快照改为并发分页拉取，约 5 秒取完（失败自动回退原接口），单次盘中预选整体约 15 秒；自动刷新任务失败时会在状态栏提示原因并按下个周期重试，遇到其他任务运行时会等待其完成。
 7. **版本更新提示**：启动时自动检查 GitHub 最新 Release（结果缓存 6 小时，离线时静默跳过，不影响使用）。发现新版本时顶部显示提示条并标出侧栏版本号，可查看更新说明并前往下载页（在系统浏览器打开），也可忽略当前版本；「设置 → 关于」里可随时手动检查更新。
 8. **历史记录**：每次选股都会存档，可回看任意一次结果或重新推送飞书。
 9. **策略统计**：7 个技术策略的历史信号回测，支持近 1 月 / 近 3 月 / 近 1 年 / 全部；口径为信号日收盘后选出、t+1 开盘买入，分别持有到 t+1/t+2/t+3/t+4 收盘卖出。
@@ -87,7 +90,7 @@ SEQUOIA_SELFTEST=1 .venv/bin/python run_app.py                    # 检查依赖
 bash packaging/build_mac.sh
 ```
 
-脚本依次生成图标、PyInstaller 打包 `.app`、ad-hoc 签名、用 `hdiutil` 生成 `dist/Sequoia-X_1.3.0_<arch>.dmg`。
+脚本依次生成图标、PyInstaller 打包 `.app`、ad-hoc 签名、用 `hdiutil` 生成 `dist/Sequoia-X_1.4.0_<arch>.dmg`。
 
 ### 构建 Windows 安装包
 
@@ -96,7 +99,7 @@ bash packaging/build_mac.sh
 1. 安装 Python 3.10+（勾选 Add python.exe to PATH）。
 2. 在项目根目录双击运行 `packaging\build_windows.bat`（或在命令行执行）。
 3. 脚本会安装依赖、生成图标、用 `packaging\sequoia.spec` 打包出 `dist\Sequoia-X\Sequoia-X.exe`。
-4. 如果本机装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，脚本会自动编译 `packaging\sequoia_setup.iss`，在 `dist\` 下生成 `Sequoia-X_Setup_1.3.0.exe`。
+4. 如果本机装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，脚本会自动编译 `packaging\sequoia_setup.iss`，在 `dist\` 下生成 `Sequoia-X_Setup_1.4.0.exe`。
 
 Windows 打包同样内置种子数据库（约 470MB），所以安装包/目录体积会比较大，这是正常的。
 
@@ -154,10 +157,10 @@ Windows 下在 `dist\Sequoia-X\` 目录执行 `set SEQUOIA_SELFTEST=1 && Sequoia
 ### 触发与产物
 
 - 推送到 `master` / `main`，或在 Actions 页面手动点击 **Run workflow**：仅构建并上传 artifact。
-- 推送 `v` 开头的标签（如 `v1.3.0`）：构建完成后自动创建 GitHub Release 并附上安装包。
+- 推送 `v` 开头的标签（如 `v1.4.0`）：构建完成后自动创建 GitHub Release 并附上安装包。
 - 产物：
-  - macOS：`Sequoia-X_1.3.0_arm64.dmg`、`Sequoia-X_1.3.0_macOS_arm64.zip`
-  - Windows：`Sequoia-X_Setup_1.3.0.exe`、`Sequoia-X_1.3.0_windows_x64_portable.zip`
+  - macOS：`Sequoia-X_1.4.0_arm64.dmg`、`Sequoia-X_1.4.0_macOS_arm64.zip`
+  - Windows：`Sequoia-X_Setup_1.4.0.exe`、`Sequoia-X_1.4.0_windows_x64_portable.zip`
 - 每次构建会先下载种子库并运行 `tests/test_app.py`、`tests/test_strategy.py`、`tests/test_data_engine.py`。
 - 自动构建产物未做 Apple 公证 / Windows 代码签名，首次打开仍需按前面说明手动放行。
 

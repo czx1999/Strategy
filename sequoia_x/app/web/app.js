@@ -40,6 +40,21 @@ const PAGE_META = {
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const OVERLAP_KEY = 'overlap'; // 多策略共振筛选（同时命中 >=2 个策略）
+const INTRADAY_AUTO_OPTIONS = [
+  { sec: 0, label: '手动刷新' },
+  { sec: 30, label: '每 30 秒' },
+  { sec: 60, label: '每 60 秒' },
+  { sec: 120, label: '每 2 分钟' },
+];
+const INTRADAY_AUTO_KEY = 'seq_intraday_auto';
+function initialIntradayAutoSec() {
+  try {
+    const raw = localStorage.getItem(INTRADAY_AUTO_KEY);
+    if (raw == null) return 60;
+    const v = parseInt(raw, 10);
+    return [0, 30, 60, 120].includes(v) ? v : 60;
+  } catch (e) { return 60; }
+}
 
 const state = {
   page: 'overview',
@@ -64,6 +79,15 @@ const state = {
   intradaySession: null,
   intradayFilter: 'all',
   intradaySearch: '',
+  intradayAutoSec: initialIntradayAutoSec(),
+  intradayNextAt: 0,
+  intradayTick: null,
+  intradayLastStart: 0,
+  intradayIsAuto: false,
+  intradayAutoPending: false,
+  intradayAutoError: '',
+  intradayNewSymbols: null,
+  intradayPrevSyms: null,
   customCatalog: [],
   customList: [],
   customDraft: null,
@@ -220,22 +244,62 @@ async function onTaskDone(task) {
     await refreshOverview();
     if (state.page === 'overview') renderOverview();
   } else if (kind === 'intraday') {
+    const wasAuto = !!state.intradayIsAuto;
+    const prevSyms = state.intradayPrevSyms;
+    const curSyms = new Set((result.stocks || []).map((s) => s.symbol));
+    const newSet = new Set();
+    if (prevSyms) {
+      curSyms.forEach((sym) => { if (!prevSyms.has(sym)) newSet.add(sym); });
+    }
+    state.intradayNewSymbols = newSet;
+    state.intradayPrevSyms = curSyms;
+    const firstResult = !state.intraday;
     state.intraday = result;
-    state.intradayFilter = 'all';
-    state.intradaySearch = '';
-    toast(`盘中预选完成：去重 ${result.unique_count || 0} 只（临时结果，不写入历史）`, 'ok');
-    if (state.page === 'intraday') renderIntraday();
+    if (result.session) state.intradaySession = result.session;
+    state.intradayAutoError = '';
+    if (firstResult) {
+      state.intradayFilter = 'all';
+      state.intradaySearch = '';
+    }
+    if (!wasAuto || firstResult) {
+      toast(`盘中预选完成：去重 ${result.unique_count || 0} 只（临时结果，不写入历史）`, 'ok');
+    }
+    scheduleNextIntraday();
+    if (state.page === 'intraday') {
+      const ae = document.activeElement;
+      const keepId = ae && ae.id === 'intradaySearch' ? ae.id : '';
+      const caret = keepId && typeof ae.selectionStart === 'number' ? ae.selectionStart : 0;
+      renderIntraday();
+      if (keepId) {
+        const inp = document.getElementById(keepId);
+        if (inp) {
+          inp.focus();
+          try { inp.setSelectionRange(caret, caret); } catch (e) { /* ignore */ }
+        }
+      }
+    }
+    updateIntradayAutoUI();
   }
   syncTaskDom();
 }
 
 async function refreshAfterFailure() {
   const t = state.task || {};
-  toast('任务失败：' + (t.error || t.stage || '未知错误'), 'err');
+  const autoIntraday = t.kind === 'intraday' && state.intradayIsAuto;
+  if (autoIntraday) {
+    state.intradayAutoError = '自动刷新失败：' + (t.error || t.stage || '未知错误');
+    scheduleNextIntraday();
+    api('/api/intraday').then((d) => {
+      if (d && d.session) state.intradaySession = d.session;
+      if (state.page === 'intraday') { renderIntraday(); updateIntradayAutoUI(); }
+    }).catch(() => {});
+  } else {
+    toast('任务失败：' + (t.error || t.stage || '未知错误'), 'err');
+  }
   try { await refreshOverview(); } catch (e) { /* ignore */ }
   if (state.page === 'overview') renderOverview();
   else if (state.page === 'selection') renderSelection();
-  else if (state.page === 'intraday') renderIntraday();
+  else if (state.page === 'intraday') { renderIntraday(); updateIntradayAutoUI(); }
   else if (state.page === 'history') renderHistory();
   else if (state.page === 'stats') renderStats();
 }
@@ -447,6 +511,7 @@ function syncTaskDom() {
 async function navigate(page, skipLoad) {
   const token = (state.navToken = (state.navToken || 0) + 1);
   state.page = page;
+  if (page !== 'intraday') stopIntradayAuto();
   $$('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.page === page));
   const meta = PAGE_META[page] || ['', ''];
   $('#pageTitle').textContent = meta[0];
@@ -838,16 +903,164 @@ function renderStockRows() {
 }
 
 // ── 盘中预选页 ──
+function intradayAutoStatusText() {
+  const sec = state.intradayAutoSec;
+  if (!sec) return { text: '手动刷新（未开启自动刷新）', cls: '' };
+  if (state.intradayAutoError) {
+    const left = state.intradayNextAt ? Math.max(1, Math.ceil((state.intradayNextAt - Date.now()) / 1000)) : 0;
+    return { text: state.intradayAutoError + (left ? `，${left} 秒后重试` : ''), cls: 'error' };
+  }
+  const sess = state.intradaySession || {};
+  if (!sess.allowed) return { text: '非交易时段，自动刷新已暂停', cls: 'paused' };
+  if (isRunning()) {
+    if (state.task && state.task.kind === 'intraday') return { text: '正在刷新…', cls: 'wait' };
+    return { text: '等待当前任务完成…', cls: 'wait' };
+  }
+  if (document.hidden) return { text: '页面在后台，自动刷新暂停', cls: 'paused' };
+  if (!state.intradayNextAt) return { text: '等待安排下一次刷新…', cls: '' };
+  const left = Math.max(0, Math.ceil((state.intradayNextAt - Date.now()) / 1000));
+  return { text: `约 ${left} 秒后自动刷新`, cls: '' };
+}
+function updateIntradayAutoUI() {
+  const el = document.getElementById('intradayAutoStatus');
+  if (el) {
+    const st = intradayAutoStatusText();
+    el.textContent = st.text;
+    el.className = 'intra-auto-status' + (st.cls ? ' ' + st.cls : '');
+  }
+  const sel = document.getElementById('intradayAutoSel');
+  if (sel && Number(sel.value) !== Number(state.intradayAutoSec)) sel.value = String(state.intradayAutoSec);
+}
+function ensureIntradayTicker() {
+  if (state.intradayTick) return;
+  state.intradayTick = setInterval(intradayAutoTick, 500);
+}
+function stopIntradayAuto() {
+  if (state.intradayTick) { clearInterval(state.intradayTick); state.intradayTick = null; }
+  state.intradayNextAt = 0;
+  state.intradayAutoPending = false;
+}
+// 载入后端保留的上次结果时同步对比基线，使页面刷新后的首次自动刷新也能标出新增命中
+function adoptIntradayLast(d) {
+  if (!d || state.intraday) return;
+  state.intraday = d;
+  if (!state.intradayPrevSyms) {
+    state.intradayPrevSyms = new Set((d.stocks || []).map((s) => s.symbol));
+  }
+}
+function scheduleNextIntraday(now) {
+  const t = now || Date.now();
+  if (!state.intradayAutoSec) { state.intradayNextAt = 0; return; }
+  const sess = state.intradaySession || {};
+  if (!sess.allowed) { state.intradayNextAt = 0; return; }
+  const interval = state.intradayAutoSec * 1000;
+  const fromStart = (state.intradayLastStart || t) + interval;
+  state.intradayNextAt = Math.max(fromStart, t + 2000);
+}
+async function autoRefreshIntraday() {
+  if (state.page !== 'intraday') return;
+  try {
+    const d = await api('/api/intraday');
+    if (state.page !== 'intraday') return;
+    if (d && d.session) {
+      const wasAllowed = !!(state.intradaySession && state.intradaySession.allowed);
+      state.intradaySession = d.session;
+      if (d.last) adoptIntradayLast(d.last);
+      if (wasAllowed && !d.session.allowed) {
+        state.intradayNextAt = 0;
+        renderIntraday();
+        updateIntradayAutoUI();
+        return;
+      }
+    }
+  } catch (e) { /* 网络异常时沿用上次状态 */ }
+  const sess = state.intradaySession || {};
+  if (!sess.allowed) {
+    state.intradayNextAt = 0;
+    renderIntraday();
+    updateIntradayAutoUI();
+    return;
+  }
+  if (isRunning()) { scheduleNextIntraday(); return; }
+  await triggerIntradayRun(true);
+}
+async function intradayAutoTick() {
+  if (state.page !== 'intraday') { stopIntradayAuto(); return; }
+  updateIntradayAutoUI();
+  const sec = state.intradayAutoSec;
+  if (!sec) { state.intradayNextAt = 0; return; }
+  const sess = state.intradaySession || {};
+  if (!sess.allowed) { state.intradayNextAt = 0; return; }
+  if (!state.intradayNextAt) { scheduleNextIntraday(); updateIntradayAutoUI(); return; }
+  if (Date.now() < state.intradayNextAt) return;
+  if (state.intradayAutoPending || document.hidden || isRunning()) return;
+  state.intradayAutoPending = true;
+  try { await autoRefreshIntraday(); } finally { state.intradayAutoPending = false; }
+}
+async function triggerIntradayRun(auto) {
+  const sess = state.intradaySession || {};
+  if (!sess.allowed) {
+    if (!auto) toast(sess.message || '当前不在交易时段', 'warn');
+    state.intradayNextAt = 0;
+    updateIntradayAutoUI();
+    return;
+  }
+  if (isRunning()) {
+    if (!auto) toast('已有任务正在运行，请等待完成', 'warn');
+    return;
+  }
+  state.intradayIsAuto = !!auto;
+  state.intradayLastStart = Date.now();
+  state.intradayNextAt = 0;
+  state.intradayAutoError = '';
+  let res;
+  try {
+    res = await api('/api/tasks/intraday', { method: 'POST', body: JSON.stringify({ auto: !!auto }) });
+  } catch (e) {
+    if (!auto) toast('启动任务失败：' + e.message, 'err');
+    else { state.intradayAutoError = '自动刷新失败：' + e.message; scheduleNextIntraday(); }
+    updateIntradayAutoUI();
+    return;
+  }
+  if (res.error === 'busy') {
+    if (!auto) toast(res.message || '已有任务正在运行', 'warn');
+    else scheduleNextIntraday();
+    updateIntradayAutoUI();
+    return;
+  }
+  state.task = {
+    id: res.id,
+    kind: 'intraday',
+    title: auto ? '盘中预选（自动刷新）' : '盘中预选',
+    status: 'running',
+    progress: 0,
+    stage: '准备中',
+    logs: [],
+  };
+  if (state.page === 'intraday') {
+    if (!auto) renderIntraday();
+    else syncTaskDom();
+  }
+  startPolling();
+  updateIntradayAutoUI();
+}
 async function enterIntraday() {
   const view = $('#view');
   if (!state.intraday && !state.intradaySession) view.innerHTML = loadingHTML('加载盘中预选…');
   try {
     const d = await api('/api/intraday');
     state.intradaySession = d.session || { allowed: false, phase: '', message: '当前无法获取交易时段状态' };
-    if (d.last) state.intraday = d.last;
+    if (d.last) adoptIntradayLast(d.last);
   } catch (e) {
     view.innerHTML = errorHTML('加载盘中预选失败：' + e.message);
     return;
+  }
+  if (state.page === 'intraday') {
+    ensureIntradayTicker();
+    if (state.intradayAutoSec && (state.intradaySession || {}).allowed && !state.intradayNextAt) {
+      state.intradayLastStart = Date.now();
+      scheduleNextIntraday();
+    }
   }
   renderIntraday();
 }
@@ -870,6 +1083,13 @@ function renderIntraday() {
         <div class="ops-desc">交易时段拉取全市场实时快照，按当前时点现价 / 成交量计算启用策略的临时信号；只在内存中展示，不写历史、不推飞书。</div>
       </div>
       <div class="ops-actions">
+        <div class="intra-auto">
+          <span class="intra-auto-label">自动刷新</span>
+          <select id="intradayAutoSel" class="intra-select" title="交易时段内按所选间隔自动重新扫描；可随时切换为手动刷新">
+            ${INTRADAY_AUTO_OPTIONS.map((o) => `<option value="${o.sec}" ${Number(state.intradayAutoSec) === o.sec ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+          </select>
+          <span id="intradayAutoStatus" class="intra-auto-status"></span>
+        </div>
         <button class="btn btn-primary" id="btnIntradayRun" data-action="intraday-run" ${(running || !sess.allowed) ? 'disabled' : ''}>${ICONS.play}${runBtnLabel}</button>
       </div>
     </div>`;
@@ -905,6 +1125,7 @@ function renderIntraday() {
     const rows = filtered.map((s) => {
       const n = (s.strategies || []).length;
       const resonance = n >= 2;
+      const isNew = !!(state.intradayNewSymbols && state.intradayNewSymbols.has(s.symbol));
       const resTag = resonance
         ? `<span class="tag tag-overlap" title="同时命中 ${n} 个策略"><span class="tag-ico">${ICONS.target}</span>共振 ×${n}</span>`
         : '';
@@ -915,8 +1136,8 @@ function renderIntraday() {
       }).join('');
       const price = s.price != null ? Number(s.price).toFixed(2) : '—';
       const chg = s.change_rate != null ? fmtPctNum(s.change_rate) : '—';
-      return `<tr class="${resonance ? 'resonance-row' : ''}">
-        <td><span class="code-cell">${esc(s.symbol)}</span></td>
+      return `<tr class="${resonance ? 'resonance-row' : ''}${isNew ? ' new-row' : ''}">
+        <td><span class="code-cell">${esc(s.symbol)}</span>${isNew ? '<span class="tag tag-new" title="本次刷新新命中">新</span>' : ''}</td>
         <td><span class="name-cell">${esc(s.name || '—')}</span></td>
         <td>${resTag}${tags}</td>
         <td class="reason-cell">${reasons}</td>
@@ -932,11 +1153,12 @@ function renderIntraday() {
     bodyHtml = `<div class="run-head">
         <div class="run-meta">
           <span class="pill amber">盘中临时结果</span>
+          ${(state.intradayNewSymbols && state.intradayNewSymbols.size) ? `<span class="pill blue">本次新增 ${state.intradayNewSymbols.size} 只</span>` : ''}
           <span>扫描于 <b style="color:var(--ink)">${esc(d.generated_at || '')}</b></span>
           <span>临时交易日 <b style="color:var(--ink)">${esc(d.trade_date || '')}</b></span>
           <span>基准数据日 ${esc(d.data_date || '')}</span>
           <span>快照 ${fmtInt(d.snapshot_symbols || 0)} 只</span>
-          <span>耗时 ${Number(d.duration_sec || 0).toFixed(1)}s</span>
+          <span title="${d.snapshot_sec != null ? '获取实时快照耗时 ' + Number(d.snapshot_sec).toFixed(1) + 's' : ''}">耗时 ${Number(d.duration_sec || 0).toFixed(1)}s${d.snapshot_sec != null ? `（快照 ${Number(d.snapshot_sec).toFixed(1)}s）` : ''}</span>
         </div>
       </div>
       <div class="intra-banner">${ICONS.info}<span>${esc(d.notice || '')}</span></div>
@@ -973,6 +1195,7 @@ function renderIntraday() {
     ${sessionMsg}
     ${bodyHtml}
   </div>`;
+  updateIntradayAutoUI();
 }
 
 // ── 龙虎榜页 ──
@@ -1995,10 +2218,7 @@ async function handleAction(action, el) {
       await enterHistory();
       break;
     case 'intraday-run': {
-      if (isRunning()) { toast('已有任务正在运行，请等待完成', 'warn'); break; }
-      if (!(state.intradaySession && state.intradaySession.allowed)) { toast((state.intradaySession && state.intradaySession.message) || '当前不在交易时段', 'warn'); break; }
-      await startTask('/api/tasks/intraday', {}, '盘中预选');
-      if (state.page === 'intraday') renderIntraday();
+      await triggerIntradayRun(false);
       break;
     }
     case 'intraday-filter': {
@@ -2235,6 +2455,24 @@ function bindEvents() {
 
   document.addEventListener('change', async (ev) => {
     const t = ev.target;
+    if (t && t.id === 'intradayAutoSel') {
+      const sec = parseInt(t.value, 10) || 0;
+      state.intradayAutoSec = [0, 30, 60, 120].includes(sec) ? sec : 60;
+      try { localStorage.setItem(INTRADAY_AUTO_KEY, String(state.intradayAutoSec)); } catch (e) { /* ignore */ }
+      state.intradayNextAt = 0;
+      state.intradayAutoError = '';
+      if (state.intradayAutoSec) {
+        state.intradayLastStart = Date.now();
+        scheduleNextIntraday();
+        ensureIntradayTicker();
+        toast(`已开启自动刷新：每 ${state.intradayAutoSec === 120 ? '2 分钟' : state.intradayAutoSec + ' 秒'}`, 'ok');
+      } else {
+        stopIntradayAuto();
+        toast('已切换为手动刷新', 'ok');
+      }
+      updateIntradayAutoUI();
+      return;
+    }
     if (t && t.id === 'pushToggle') {
       state.settings = state.settings || {};
       state.settings.auto_push = !!t.checked;
@@ -2404,8 +2642,10 @@ async function init() {
         api('/api/lhb').then((d) => { if (d && !d.error) { state.lhb = d; state.lhbDate = d.date || ''; } }).catch(() => {});
       }
       api('/api/intraday').then((d) => {
+        // 已进入盘中页时由页面自身拉取最新状态，忽略可能过期的预热响应，避免覆盖状态后界面不刷新
+        if (state.page === 'intraday') return;
         state.intradaySession = d.session || state.intradaySession;
-        if (d.last && !state.intraday) state.intraday = d.last;
+        if (d.last) adoptIntradayLast(d.last);
       }).catch(() => {});
     }, 300);
     // 长时间运行期间每 3 小时复查一次版本

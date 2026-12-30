@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import csv
+import re
 import sqlite3
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as dtime, timedelta
@@ -408,18 +410,137 @@ def _history_fill(
 
 # ── 新浪收盘快照 ──
 
+_SINA_SPOT_URL = "http://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
+_SINA_SPOT_COUNT_URL = (
+    "http://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+    "Market_Center.getHQNodeStockCount?node=hs_a"
+)
+_SINA_SPOT_PARAMS = {
+    "num": "80",
+    "sort": "symbol",
+    "asc": "1",
+    "node": "hs_a",
+    "symbol": "",
+    "_s_r_a": "page",
+}
+_SINA_SPOT_FIELDS = [
+    ("code", "代码"),
+    ("name", "名称"),
+    ("trade", "最新价"),
+    ("pricechange", "涨跌额"),
+    ("changepercent", "涨跌幅"),
+    ("buy", "买入"),
+    ("sell", "卖出"),
+    ("settlement", "昨收"),
+    ("open", "今开"),
+    ("high", "最高"),
+    ("low", "最低"),
+    ("volume", "成交量"),
+    ("amount", "成交额"),
+    ("ticktime", "时间戳"),
+]
+_SINA_SPOT_NUMERIC = {
+    "最新价", "涨跌额", "涨跌幅", "买入", "卖出", "昨收",
+    "今开", "最高", "最低", "成交量", "成交额",
+}
+
+
+def _sina_spot_to_frame(rows: list[dict[str, Any]]) -> Any:
+    """把新浪原始快照记录转成与 akshare.stock_zh_a_spot 对齐的 DataFrame。"""
+    import pandas as pd
+
+    records = []
+    for raw in rows:
+        if not isinstance(raw, dict):
+            continue
+        rec: dict[str, Any] = {}
+        for src, dst in _SINA_SPOT_FIELDS:
+            value = raw.get(src)
+            if dst in _SINA_SPOT_NUMERIC:
+                try:
+                    rec[dst] = float(value)
+                except (TypeError, ValueError):
+                    rec[dst] = None
+            else:
+                rec[dst] = str(value).strip() if value is not None else ""
+        if len(rec.get("代码", "")) == 6:
+            records.append(rec)
+    df = pd.DataFrame(records, columns=[dst for _, dst in _SINA_SPOT_FIELDS])
+    return df
+
+
+def _fetch_spot_sina_fast(timeout: float = 6.0, workers: int = 8) -> Any:
+    """并发分页抓取新浪全市场快照（约 4 秒），避免 akshare 串行 70 页的 20 多秒耗时。"""
+    import requests
+
+    local = threading.local()
+
+    def sess() -> Any:
+        s = getattr(local, "sess", None)
+        if s is None:
+            s = requests.Session()
+            s.headers.update(
+                {
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                    "Referer": "https://vip.stock.finance.sina.com.cn/mkt/",
+                }
+            )
+            local.sess = s
+        return s
+
+    resp = sess().get(_SINA_SPOT_COUNT_URL, timeout=timeout)
+    resp.raise_for_status()
+    nums = re.findall(r"\d+", resp.text or "")
+    if not nums:
+        raise RuntimeError("新浪快照总数获取失败")
+    total = int(nums[0])
+    if total <= 0:
+        raise RuntimeError("新浪快照总数为 0")
+    page_count = max(1, (total + 79) // 80)
+
+    def fetch(page: int) -> list[dict[str, Any]]:
+        r = sess().get(
+            _SINA_SPOT_URL,
+            params={**_SINA_SPOT_PARAMS, "page": page},
+            timeout=timeout,
+        )
+        r.raise_for_status()
+        r.encoding = "utf-8"
+        data = r.json()
+        return data if isinstance(data, list) else []
+
+    rows: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for page_rows in pool.map(fetch, range(1, page_count + 1)):
+            rows.extend(page_rows)
+    if not rows:
+        raise RuntimeError("新浪快照为空")
+    return _sina_spot_to_frame(rows)
+
+
 def _fetch_spot() -> Any:
+    """获取全市场实时快照：优先并发直连新浪，失败时回退 akshare 原实现。"""
     import akshare as ak
 
     last_exc: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(2):
+        try:
+            df = _fetch_spot_sina_fast()
+            if df is not None and not df.empty:
+                return df
+        except Exception as exc:  # pragma: no cover
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(0.6)
+    for attempt in range(2):
         try:
             df = _ak_spot(ak)
             if df is not None and not df.empty:
                 return df
         except Exception as exc:  # pragma: no cover
             last_exc = exc
-            time.sleep(3)
+            time.sleep(2)
     if last_exc:
         raise last_exc
     return None

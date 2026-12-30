@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from sequoia_x.app import analytics, custom, intraday, lhb, paths, runner, state, updater, version_check
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -350,7 +350,14 @@ class Handler(BaseHTTPRequestHandler):
                 status = intraday.session_status()
                 if not status["allowed"]:
                     return self._json({"error": status["message"]}, 400)
-                return self._json(tasks.start("intraday", "盘中预选", _task_intraday()))
+                auto = bool(body.get("auto"))
+                return self._json(
+                    tasks.start(
+                        "intraday",
+                        "盘中预选（自动刷新）" if auto else "盘中预选",
+                        _task_intraday(),
+                    )
+                )
             if path == "/api/tasks/pipeline":
                 push = bool(body.get("push"))
                 return self._json(tasks.start("pipeline", "一键更新并选股", _task_pipeline(push)))

@@ -585,6 +585,10 @@ def test_intraday_run_uses_snapshot_without_writing_db(app_data, monkeypatch):
     assert res["trade_date"] == "2026-12-22"
     assert res["data_date"] == "2026-12-21"
     assert res["is_intraday"] is True
+    assert res["session"]["allowed"] is True
+    assert res["session"]["phase"] == "交易中"
+    assert res["session"]["trade_date"] == "2026-12-22"
+    assert res["snapshot_sec"] == 0.0
     assert res["unique_count"] == 1
     assert res["stocks"][0]["symbol"] == "000001"
     assert res["stocks"][0]["price"] == 11.0
@@ -682,3 +686,38 @@ def test_external_url_whitelist():
     assert not is_allowed_external_url("https://github.com/evil/Strategy/releases")
     assert not is_allowed_external_url("javascript:alert(1)")
     assert not is_allowed_external_url("https://example.com/")
+
+
+def test_fast_snapshot_parser_matches_fields():
+    """并发快照解析：代码 / 名称 / 价格等字段与数值类型对齐，并过滤非法代码。"""
+    from sequoia_x.app import updater
+
+    rows = [
+        {
+            "symbol": "sh600000", "code": "600000", "name": "浦发银行",
+            "trade": "8.560", "pricechange": 0.06, "changepercent": 0.71,
+            "buy": "8.55", "sell": "8.56", "settlement": "8.500",
+            "open": "8.520", "high": "8.600", "low": "8.500",
+            "volume": 123456, "amount": 105000000, "ticktime": "14:59:58",
+        },
+        {
+            "symbol": "bj920000", "code": "920000", "name": "安徽凤凰",
+            "trade": "8.920", "pricechange": 0.04, "changepercent": 0.45,
+            "buy": "8.920", "sell": "9.020", "settlement": "8.880",
+            "open": "8.970", "high": "9.140", "low": "8.910",
+            "volume": 426045, "amount": 3838698, "ticktime": "15:30:01",
+        },
+        {"symbol": "bad", "code": "12", "name": "无效"},
+    ]
+    df = updater._sina_spot_to_frame(rows)
+    assert len(df) == 2
+    assert list(df.columns) == [dst for _, dst in updater._SINA_SPOT_FIELDS]
+    first = df.iloc[0].to_dict()
+    assert first["代码"] == "600000"
+    assert first["名称"] == "浦发银行"
+    assert first["最新价"] == 8.56
+    assert first["昨收"] == 8.5
+    assert first["成交量"] == 123456.0
+    assert first["成交额"] == 105000000.0
+    assert first["时间戳"] == "14:59:58"
+    assert df.iloc[1]["代码"] == "920000"
