@@ -15,7 +15,10 @@ import requests
 
 from sequoia_x.app import bs_points, intraday, paths
 
-_TX_MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={code}"
+_TX_MINUTE_URLS = (
+    "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={code}",
+    "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/minute/query?code={code}",
+)
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36",
@@ -95,18 +98,21 @@ def resolve_symbol(query: str) -> tuple[str | None, list[dict[str, str]]]:
 def _fetch_minute(symbol: str) -> dict[str, Any]:
     code = market_code(symbol)
     last_err: Exception | None = None
-    for attempt in range(2):
-        try:
-            r = requests.get(
-                _TX_MINUTE_URL.format(code=code), headers=_HEADERS, timeout=7
-            )
-            r.raise_for_status()
-            payload = r.json()
-            break
-        except Exception as exc:  # noqa: BLE001
-            last_err = exc
-            time.sleep(0.3)
-    else:
+    payload: Any = None
+    for url in _TX_MINUTE_URLS:
+        for attempt in range(2):
+            try:
+                r = requests.get(url.format(code=code), headers=_HEADERS, timeout=7)
+                r.raise_for_status()
+                payload = r.json()
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                time.sleep(0.25)
+        else:
+            continue
+        break
+    if payload is None:
         raise RuntimeError(f"实时行情获取失败：{type(last_err).__name__}: {last_err}")
 
     node = (payload.get("data") or {}).get(code) if isinstance(payload, dict) else None

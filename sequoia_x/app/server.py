@@ -20,7 +20,9 @@ from urllib.parse import parse_qs, urlparse
 
 from sequoia_x.app import (
     analytics,
+    bs_monitor,
     custom,
+    focus,
     intraday,
     lhb,
     paths,
@@ -31,7 +33,7 @@ from sequoia_x.app import (
     version_check,
 )
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -314,6 +316,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(analytics.get_analytics())
             if path == "/api/intraday":
                 return self._json({"session": intraday.session_status(), "last": intraday.get_last()})
+            if path == "/api/bs_monitor":
+                return self._json(bs_monitor.status())
+            if path == "/api/focus":
+                return self._json(focus.boot())
             if path == "/api/stock/detail":
                 q = (query.get("q") or query.get("symbol") or [""])[0].strip()
                 try:
@@ -387,6 +393,29 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(tasks.start("push", f"推送飞书（记录 #{run_id}）", _task_push_run(run_id)))
             if path == "/api/tasks/analytics_refresh":
                 return self._json(tasks.start("analytics", "刷新策略统计", _task_analytics_refresh()))
+            if path == "/api/bs_monitor/refresh":
+                return self._json(bs_monitor.refresh())
+            if path == "/api/focus/set":
+                q = str(body.get("q") or body.get("symbol") or "").strip()
+                try:
+                    return self._json({"ok": True, "settings": focus.set_focus(q)})
+                except stock_detail.StockLookupError as exc:
+                    return self._json({"error": str(exc), "message": str(exc), "suggestions": exc.suggestions}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    return self._json({"error": str(exc)}, 400)
+            if path == "/api/focus/settings":
+                try:
+                    return self._json(
+                        focus.update_settings(
+                            sound=(bool(body["sound"]) if "sound" in body else None),
+                            feishu=(bool(body["feishu"]) if "feishu" in body else None),
+                            clear=bool(body.get("clear")),
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    return self._json({"error": str(exc)}, 400)
+            if path == "/api/focus/refresh":
+                return self._json(focus.refresh())
             if path == "/api/settings":
                 cfg = state.load_config()
                 changed = False

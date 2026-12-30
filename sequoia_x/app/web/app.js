@@ -14,6 +14,8 @@ const ICONS = {
   custom: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
   intraday: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5L4.5 13.5H11l-1 8 8.5-11H12l1-8z"/></svg>',
   stock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5h17M4.5 16l4.2-4.5 3.3 2.6 4-5.6 3.5 2.3"/><path d="M19.5 6.5v4.3h-4.3"/></svg>',
+  bsmon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3.6l2.4-6.5 4.2 13 2.4-6.5H21"/></svg>',
+  focus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3.6l2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 17.5l-5.4 2.9 1.1-6.1L3.2 10l6.1-.8z"/></svg>',
   info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.4v.2"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-1.8 6.4"/><path d="M20 4.5V11h-6.5"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8l12.5 7.2L7 19.2z"/></svg>',
@@ -33,6 +35,7 @@ const PAGE_META = {
   selection: ['选股结果', '查看命中股票、入选原因与雪球链接'],
   intraday: ['盘中预选', '盘中实时快照预选 · 收盘前参考，不写入历史'],
   stock: ['个股走势', '实时分时走势 · 统一 B/S 触发点 · 日 K 线与触发记录'],
+  bsmon: ['B/S 监控', '股票池 B/S 监控（最近 1 分钟两区展示）· 个股重点监控（全局提醒）'],
   lhb: ['龙虎榜', '每日交易公开信息 · 买入前五 / 卖出前五席位'],
   custom: ['我的策略', '自由组合条件 · 保存后随时调整 · 支持导入导出'],
   history: ['历史记录', '每次选股运行的时间与结果存档'],
@@ -50,6 +53,40 @@ const INTRADAY_AUTO_OPTIONS = [
 ];
 const INTRADAY_AUTO_KEY = 'seq_intraday_auto';
 const STOCK_REFRESH_MS = 10000;
+const BSMON_AUTO_OPTIONS = [
+  { sec: 0, label: '手动刷新' },
+  { sec: 10, label: '每 10 秒' },
+  { sec: 30, label: '每 30 秒' },
+  { sec: 60, label: '每 60 秒（1 分钟）' },
+  { sec: 120, label: '每 2 分钟' },
+];
+const BSMON_AUTO_KEY = 'seq_bsmon_auto';
+const FOCUS_IV_OPTIONS = [
+  { sec: 10, label: '每 10 秒' },
+  { sec: 30, label: '每 30 秒' },
+  { sec: 60, label: '每 60 秒' },
+  { sec: 0, label: '手动刷新' },
+];
+const FOCUS_IV_KEY = 'seq_focus_iv';
+const FOCUS_DEFAULT_IV = 10;
+function initialFocusIv() {
+  try {
+    const raw = localStorage.getItem(FOCUS_IV_KEY);
+    if (raw == null) return FOCUS_DEFAULT_IV;
+    const v = parseInt(raw, 10);
+    return [0, 10, 30, 60].includes(v) ? v : FOCUS_DEFAULT_IV;
+  } catch (e) { return FOCUS_DEFAULT_IV; }
+}
+const BSMON_DEFAULT_SEC = 30;
+const BSMON_RECENT_SEC = 60;
+function initialBsMonAutoSec() {
+  try {
+    const raw = localStorage.getItem(BSMON_AUTO_KEY);
+    if (raw == null) return BSMON_DEFAULT_SEC;
+    const v = parseInt(raw, 10);
+    return [0, 10, 30, 60, 120].includes(v) ? v : BSMON_DEFAULT_SEC;
+  } catch (e) { return BSMON_DEFAULT_SEC; }
+}
 function initialIntradayAutoSec() {
   try {
     const raw = localStorage.getItem(INTRADAY_AUTO_KEY);
@@ -101,6 +138,39 @@ const state = {
   stockNextAt: 0,
   stockFetching: false,
   stockReqSeq: 0,
+  bsmon: null,
+  bsmonTab: 'pool',
+  bsmonError: '',
+  bsmonPoolError: '',
+  bsmonSession: null,
+  bsmonAutoSec: initialBsMonAutoSec(),
+  bsmonNextAt: 0,
+  bsmonTick: null,
+  bsmonFetching: false,
+  bsmonAutoPending: false,
+  bsmonAutoError: '',
+  bsmonOffset: 0,
+  bsmonNewIds: [],
+  bsmonRecentSig: '',
+  focus: null,
+  focusSettings: null,
+  focusSession: null,
+  focusBootReady: false,
+  focusIv: initialFocusIv(),
+  focusTimer: null,
+  focusNextAt: 0,
+  focusSessionCheckAt: 0,
+  focusBusy: false,
+  focusAutoPending: false,
+  focusAutoError: '',
+  focusError: '',
+  focusFeishuNote: '',
+  focusAlerts: [],
+  focusUnseen: false,
+  focusNewKeys: new Set(),
+  focusSearchDraft: '',
+  focusSuggestions: [],
+  focusAudioCtx: null,
   customCatalog: [],
   customList: [],
   customDraft: null,
@@ -165,7 +235,12 @@ async function api(path, opts = {}) {
   const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
   let data = {};
   try { data = await res.json(); } catch (e) { data = { error: '响应解析失败' }; }
-  if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+  if (!res.ok) {
+    const err = new Error(data.message || data.error || ('HTTP ' + res.status));
+    err.suggestions = data.suggestions || [];
+    err.code = data.code || '';
+    throw err;
+  }
   return data;
 }
 
@@ -521,11 +596,23 @@ function syncTaskDom() {
 }
 
 // ── 导航 ──
+function focusTabActive() { return state.page === 'bsmon' && state.bsmonTab === 'focus'; }
+function poolTabActive() { return state.page === 'bsmon' && state.bsmonTab !== 'focus'; }
+function bsmonTabBar() {
+  const tab = state.bsmonTab === 'focus' ? 'focus' : 'pool';
+  return `<div class="bsmon-tabs">
+      <button class="bsmon-tab ${tab === 'pool' ? 'active' : ''}" data-action="bsmon-tab" data-tab="pool">股票池 B/S 监控</button>
+      <button class="bsmon-tab ${tab === 'focus' ? 'active' : ''}" data-action="bsmon-tab" data-tab="focus">个股重点监控<span class="bsmon-tab-dot ${state.focusUnseen ? '' : 'hidden'}" id="bsmonFocusTabDot" title="重点监控有新触发的 B/S 信号"></span></button>
+      <span class="bsmon-tab-hint">${tab === 'pool' ? '盘中预选股票池 · 最近 1 分钟买点 / 卖点分两区展示' : '盯住一只股票的实时买卖点 · 新触发全局提醒'}</span>
+    </div>`;
+}
 async function navigate(page, skipLoad) {
+  if (page === 'focus') { state.bsmonTab = 'focus'; page = 'bsmon'; }
   const token = (state.navToken = (state.navToken || 0) + 1);
   state.page = page;
   if (page !== 'intraday') stopIntradayAuto();
   if (page !== 'stock') stopStockAuto();
+  if (page !== 'bsmon') stopBsMonAuto();
   $$('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.page === page));
   const meta = PAGE_META[page] || ['', ''];
   $('#pageTitle').textContent = meta[0];
@@ -550,6 +637,10 @@ async function navigate(page, skipLoad) {
     if (state.navToken !== token) return;
   } else if (page === 'stock') {
     await enterStock();
+    if (state.navToken !== token) return;
+  } else if (page === 'bsmon') {
+    if (state.bsmonTab === 'focus') await enterFocus();
+    else await enterBsMon();
     if (state.navToken !== token) return;
   } else if (page === 'lhb') {
     await enterLhb();
@@ -1166,6 +1257,7 @@ function renderIntraday() {
         <td class="chg ${signClass(s.change_rate)}">${esc(chg)}</td>
         <td><div class="row-links">
           <button class="xq-link stock-btn" data-action="open-stock" data-symbol="${esc(s.symbol)}" title="查看实时分时走势与 B/S 触发点">走势</button>
+          <button class="xq-link focus-btn" data-action="set-focus" data-symbol="${esc(s.symbol)}" title="设为重点监控：实时盯这只股票的 B/S 买点与卖点">重点</button>
           <a href="#" class="xq-link" data-action="open-xq" data-url="${esc(s.xueqiu)}">雪球 ${ICONS.external}</a>
           <button class="xq-link lhb-link" data-action="goto-lhb" data-code="${esc(s.symbol)}" title="查看该股近期龙虎榜买卖席位">席位</button>
         </div></td>
@@ -1205,7 +1297,7 @@ function renderIntraday() {
           </div>
           <div class="table-wrap">
             <table class="data">
-              <thead><tr><th style="width:86px">代码</th><th style="width:104px">名称</th><th style="width:250px">命中策略 / B·S点</th><th>入选原因</th><th style="width:82px" class="r">现价</th><th style="width:86px" class="r">涨跌幅</th><th style="width:172px">走势 / 行情 / 席位</th></tr></thead>
+              <thead><tr><th style="width:86px">代码</th><th style="width:104px">名称</th><th style="width:250px">命中策略 / B·S点</th><th>入选原因</th><th style="width:82px" class="r">现价</th><th style="width:86px" class="r">涨跌幅</th><th style="width:206px">走势 / 重点 / 行情 / 席位</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>
@@ -1373,6 +1465,7 @@ function renderStock() {
         <div class="ops-desc">搜索任意 A 股查看实时分时走势与统一 B/S 触发点（四套通达信公式合并判断，触发后保留在对应价位）；日 K 线同步标注历史 B/S 点，仅作信号提示。</div>
       </div>
       <div class="ops-actions">
+        <button class="btn btn-secondary btn-sm" data-action="set-focus" data-symbol="${esc(sym)}" ${sym ? '' : 'disabled'} title="设为重点监控：实时盯这只股票的 B/S 买点与卖点">${ICONS.focus}${state.focusSettings && state.focusSettings.symbol === sym ? '重点监控中' : '设为重点'}</button>
         <button class="btn btn-secondary btn-sm" data-action="stock-refresh" ${d ? '' : 'disabled'}>${ICONS.refresh}刷新</button>
         <span id="stockAutoStatus" class="intra-auto-status"></span>
       </div>
@@ -1443,14 +1536,14 @@ function stockDetailHTML(d) {
     </div>
     <div class="card stock-chart-card">
       <div class="card-head" style="padding-bottom:4px"><div class="card-title">分时走势 <span class="sub">实时分时 · 蓝线分时价 / 黄线均价 / 虚线昨收 · 红涨绿跌</span></div><span class="sub" id="stockMinuteRead">移动鼠标查看某一分钟</span></div>
-      <div class="card-body"><svg id="stockMinuteSvg" class="stock-svg" viewBox="0 0 720 300" role="img" aria-label="分时走势与 B/S 触发点"></svg></div>
+      <div class="card-body"><div class="chart-wrap"><svg id="stockMinuteSvg" class="stock-svg" viewBox="0 0 720 300" role="img" aria-label="分时走势与 B/S 触发点"></svg></div></div>
     </div>
     <div class="card stock-chart-card">
       <div class="card-head" style="padding-bottom:4px">
         <div class="card-title">日 K 线 · BOLL(20,2) 与统一 B/S 点 <span class="sub">后复权 · 今日为实时临时 K 线</span></div>
         <div class="chips" style="margin:0">${[60, 120].map((r) => `<button class="chip ${srange === r ? 'active' : ''}" data-action="stock-range" data-range="${r}">近${r}日</button>`).join('')}</div>
       </div>
-      <div class="card-body"><svg id="stockDailySvg" class="stock-svg" viewBox="0 0 720 340" role="img" aria-label="日 K 线与 B/S 点"></svg></div>
+      <div class="card-body"><div class="chart-wrap"><svg id="stockDailySvg" class="stock-svg" viewBox="0 0 720 340" role="img" aria-label="日 K 线与 B/S 点"></svg></div></div>
     </div>
     <div class="card">
       <div class="card-head" style="padding-bottom:4px"><div class="card-title">今日 B/S 触发记录 <span class="sub">共 ${evs.length} 次 · 触发后保留在分时走势对应价位</span></div></div>
@@ -1458,8 +1551,38 @@ function stockDetailHTML(d) {
     </div>
     <div class="hint" style="padding:4px 4px 0;line-height:1.8">${esc(d.notice || '')}</div>`;
 }
-function drawStockMinute(d) {
-  const svg = document.getElementById('stockMinuteSvg');
+function fmtHands(shares) {
+  const hands = Number(shares || 0) / 100;
+  if (hands >= 1e4) return (hands / 1e4).toFixed(2) + '万手';
+  return Math.round(hands).toLocaleString('en-US') + '手';
+}
+function ensureChartTip(svg) {
+  const wrap = svg.closest('.chart-wrap') || svg.parentElement;
+  if (!wrap) return null;
+  if (!wrap.classList.contains('chart-wrap')) wrap.classList.add('chart-wrap');
+  let tip = wrap.querySelector('.chart-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.className = 'chart-tip hidden';
+    wrap.appendChild(tip);
+  }
+  return tip;
+}
+function placeChartTip(tip, wrap, clientX, clientY) {
+  if (!tip || !wrap) return;
+  const wrapRect = wrap.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  let x = clientX - wrapRect.left + 14;
+  let y = clientY - wrapRect.top + 14;
+  if (x + tipRect.width > wrapRect.width - 4) x = clientX - wrapRect.left - tipRect.width - 14;
+  if (y + tipRect.height > wrapRect.height - 4) y = clientY - wrapRect.top - tipRect.height - 14;
+  x = Math.max(4, x);
+  y = Math.max(4, y);
+  tip.style.left = x + 'px';
+  tip.style.top = y + 'px';
+}
+function drawStockMinute(d, svgId = 'stockMinuteSvg', readId = 'stockMinuteRead') {
+  const svg = document.getElementById(svgId);
   if (!svg) return;
   const mins = d.minutes || [];
   if (!mins.length) {
@@ -1519,19 +1642,50 @@ function drawStockMinute(d) {
   [[0, '09:30'], [60, '10:30'], [120, '11:30/13:00'], [180, '14:00'], [240, '15:00']].forEach((t) => {
     out += `<text x="${x(t[0]).toFixed(1)}" y="${AX}" text-anchor="${t[0] === 0 ? 'start' : (t[0] === 240 ? 'end' : 'middle')}" fill="${C.text}" font-size="11">${t[1]}</text>`;
   });
+  out += `<line class="chart-cross" data-cross="v" x1="0" y1="${T}" x2="0" y2="${VT + VH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`;
+  out += `<line class="chart-cross" data-cross="h" x1="${L}" y1="0" x2="${W - R}" y2="0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`;
+  out += `<circle class="chart-cross" data-cross="d" cx="0" cy="0" r="3.2" fill="#2563eb" stroke="#ffffff" stroke-width="1.2" opacity="0"/>`;
   svg.innerHTML = out;
-  const read = document.getElementById('stockMinuteRead');
-  const resetRead = () => { if (read) read.textContent = '移动鼠标查看某一分钟'; };
+  const read = document.getElementById(readId);
+  const tip = ensureChartTip(svg);
+  const crossV = svg.querySelector('[data-cross="v"]');
+  const crossH = svg.querySelector('[data-cross="h"]');
+  const crossD = svg.querySelector('[data-cross="d"]');
+  const hideCross = () => {
+    if (tip) tip.classList.add('hidden');
+    [crossV, crossH, crossD].forEach((el) => { if (el) el.setAttribute('opacity', '0'); });
+  };
+  const resetRead = () => { if (read) read.textContent = '移动鼠标查看某一分钟'; hideCross(); };
+  const eventsAt = (time) => (d.events || []).filter((e) => e.time === time);
   svg.onmousemove = (ev) => {
     const rect = svg.getBoundingClientRect();
     if (!rect.width) return;
     const sx = (ev.clientX - rect.left) / rect.width * W;
+    const sy = (ev.clientY - rect.top) / rect.height * H;
+    if (sx < L - 2 || sx > W - R + 2 || sy < T - 4 || sy > VT + VH + 4) { resetRead(); return; }
     const target = Math.round((sx - L) / (W - L - R) * 240);
     let best = mins[0], bestD = Infinity;
     mins.forEach((m) => { const dlt = Math.abs(m.index - target); if (dlt < bestD) { bestD = dlt; best = m; } });
-    if (!read) return;
     const pct = (best.price / prev - 1) * 100;
-    read.textContent = best.time + '  价 ' + best.price.toFixed(2) + '  ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%  均价 ' + best.avg.toFixed(2);
+    if (read) read.textContent = best.time + '  价 ' + best.price.toFixed(2) + '  ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%  均价 ' + best.avg.toFixed(2);
+    const bx = x(best.index), by = y(best.price);
+    if (crossV) { crossV.setAttribute('x1', bx.toFixed(1)); crossV.setAttribute('x2', bx.toFixed(1)); crossV.setAttribute('opacity', '1'); }
+    if (crossH) { crossH.setAttribute('y1', by.toFixed(1)); crossH.setAttribute('y2', by.toFixed(1)); crossH.setAttribute('opacity', '1'); }
+    if (crossD) { crossD.setAttribute('cx', bx.toFixed(1)); crossD.setAttribute('cy', by.toFixed(1)); crossD.setAttribute('opacity', '1'); }
+    if (tip) {
+      let html = `<div class="ct-time">${esc(best.time)}</div>`
+        + `<div class="ct-row"><span>价格</span><b class="${pct >= 0 ? 'up' : 'down'}">${best.price.toFixed(2)} <small>${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</small></b></div>`
+        + `<div class="ct-row"><span>均价</span><b>${best.avg.toFixed(2)}</b></div>`
+        + `<div class="ct-row"><span>成交量</span><b>${fmtHands(best.vol)}</b></div>`
+        + `<div class="ct-row"><span>累计成交</span><b>${fmtHands(best.cum_vol)}</b></div>`;
+      eventsAt(best.time).forEach((e) => {
+        const isB = e.type === 'B';
+        html += `<div class="ct-ev ${isB ? 'ct-ev-b' : 'ct-ev-s'}"><b>${isB ? 'B 买点' : 'S 卖点'} @${Number(e.price).toFixed(2)}</b><span>${esc(e.reason || (e.rules || []).join('；'))}</span></div>`;
+      });
+      tip.innerHTML = html;
+      tip.classList.remove('hidden');
+      placeChartTip(tip, svg.closest('.chart-wrap'), ev.clientX, ev.clientY);
+    }
   };
   svg.onmouseleave = resetRead;
   resetRead();
@@ -1606,7 +1760,797 @@ function drawStockDaily(d) {
     if (!bars[i]) return;
     out += `<text x="${cx(i).toFixed(1)}" y="${AX}" text-anchor="${i === 0 ? 'start' : (i === N - 1 ? 'end' : 'middle')}" fill="${C.text}" font-size="11">${String(bars[i].date || '').slice(5)}</text>`;
   });
+  out += `<line class="chart-cross" data-dcross="v" x1="0" y1="${T}" x2="0" y2="${VT + VH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`;
+  out += `<line class="chart-cross" data-dcross="h" x1="${L}" y1="0" x2="${W - R}" y2="0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`;
+  out += `<circle class="chart-cross" data-dcross="d" cx="0" cy="0" r="3.2" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2" opacity="0"/>`;
   svg.innerHTML = out;
+  const tip = ensureChartTip(svg);
+  const cv = svg.querySelector('[data-dcross="v"]');
+  const ch = svg.querySelector('[data-dcross="h"]');
+  const cd = svg.querySelector('[data-dcross="d"]');
+  const hide = () => {
+    if (tip) tip.classList.add('hidden');
+    [cv, ch, cd].forEach((el) => { if (el) el.setAttribute('opacity', '0'); });
+  };
+  svg.onmousemove = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const sx = (ev.clientX - rect.left) / rect.width * W;
+    const sy = (ev.clientY - rect.top) / rect.height * H;
+    if (sx < L || sx > W - R || sy < T || sy > VT + VH) { hide(); return; }
+    const i = Math.max(0, Math.min(N - 1, Math.floor((sx - L) / step)));
+    const b = bars[i];
+    const prevC = i > 0 ? bars[i - 1].close : b.open;
+    const pct = prevC ? (b.close / prevC - 1) * 100 : 0;
+    const col = b.close >= b.open ? C.up : C.down;
+    if (cv) { cv.setAttribute('x1', cx(i).toFixed(1)); cv.setAttribute('x2', cx(i).toFixed(1)); cv.setAttribute('opacity', '1'); }
+    if (ch) { ch.setAttribute('y1', y(b.close).toFixed(1)); ch.setAttribute('y2', y(b.close).toFixed(1)); ch.setAttribute('opacity', '1'); }
+    if (cd) { cd.setAttribute('cx', cx(i).toFixed(1)); cd.setAttribute('cy', y(b.close).toFixed(1)); cd.setAttribute('fill', col); cd.setAttribute('opacity', '1'); }
+    if (!tip) return;
+    let html = `<div class="ct-time">${esc(b.date)}${b.temp ? ' · 实时' : ''}</div>`
+      + `<div class="ct-row"><span>开盘</span><b>${Number(b.open).toFixed(2)}</b></div>`
+      + `<div class="ct-row"><span>最高</span><b class="up">${Number(b.high).toFixed(2)}</b></div>`
+      + `<div class="ct-row"><span>最低</span><b class="down">${Number(b.low).toFixed(2)}</b></div>`
+      + `<div class="ct-row"><span>收盘</span><b class="${pct >= 0 ? 'up' : 'down'}">${Number(b.close).toFixed(2)} <small>${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</small></b></div>`
+      + `<div class="ct-row"><span>成交量</span><b>${fmtHands(b.volume)}</b></div>`;
+    if (b.b) html += `<div class="ct-ev ct-ev-b"><b>B 买点</b><span>${esc(b.b_reason || '')}</span></div>`;
+    if (b.s) html += `<div class="ct-ev ct-ev-s"><b>S 卖点</b><span>${esc(b.s_reason || '')}</span></div>`;
+    tip.innerHTML = html;
+    tip.classList.remove('hidden');
+    placeChartTip(tip, svg.closest('.chart-wrap'), ev.clientX, ev.clientY);
+  };
+  svg.onmouseleave = hide;
+}
+
+// ── B/S 实时监控页 ──
+function bsmonAutoLabel(sec) {
+  if (sec === 60) return '1 分钟';
+  if (sec === 120) return '2 分钟';
+  return sec + ' 秒';
+}
+function bsmonNowSec() { return Date.now() / 1000 + (state.bsmonOffset || 0); }
+function bsmonRecentEvents() {
+  const d = state.bsmon;
+  if (!d || !Array.isArray(d.events)) return [];
+  const now = bsmonNowSec();
+  return d.events
+    .filter((e) => now - Number(e.ts || 0) <= BSMON_RECENT_SEC + 0.05)
+    .sort((a, b) => Number(b.ts) - Number(a.ts) || Number(b.id) - Number(a.id));
+}
+function bsmonNewSet() { return new Set(state.bsmonNewIds || []); }
+function bsmonItemHTML(e, kind, newSet) {
+  const isNew = newSet.has(e.id);
+  const chg = e.change_rate != null ? fmtPctNum(e.change_rate) : '—';
+  const price = e.price != null ? Number(e.price).toFixed(2) : '—';
+  const strats = (e.strategies || []).join('、');
+  return `<div class="bsmon-item bsmon-item-${kind}${isNew ? ' is-new' : ''}">
+      <div class="bsmon-item-top">
+        <span class="bsmon-item-time">${esc(e.time || '')}</span>
+        ${isNew ? '<span class="tag tag-new" title="本次刷新新触发">新</span>' : ''}
+        ${Number(e.hits || 1) > 1 ? `<span class="bsmon-hits" title="1 分钟内重复触发已合并记录">触发 ×${esc(e.hits)}</span>` : ''}
+        <span class="bsmon-item-price">${esc(price)}</span>
+        <span class="bsmon-item-chg ${signClass(e.change_rate)}">${esc(chg)}</span>
+      </div>
+      <div class="bsmon-item-name">
+        <span class="code-cell stock-jump" data-action="open-stock" data-symbol="${esc(e.symbol)}" title="点击查看实时走势与 B/S 点">${esc(e.symbol)}</span>
+        <span class="name-cell stock-jump" data-action="open-stock" data-symbol="${esc(e.symbol)}" title="点击查看实时走势与 B/S 点">${esc(e.name || '—')}</span>
+        <button class="bsmon-focus-btn" data-action="set-focus" data-symbol="${esc(e.symbol)}" title="设为重点监控：实时盯这只股票的 B/S 买点与卖点">重点</button>
+      </div>
+      <div class="bsmon-item-reason" title="${esc(e.reason || '')}">${esc(e.reason || '满足统一 B/S 条件')}</div>
+      ${strats ? `<div class="bsmon-item-strats" title="命中策略">盘中预选：${esc(strats)}</div>` : ''}
+    </div>`;
+}
+function bsmonAreasHTML() {
+  const recent = bsmonRecentEvents();
+  const newSet = bsmonNewSet();
+  const bList = recent.filter((e) => e.type === 'B');
+  const sList = recent.filter((e) => e.type === 'S');
+  const updated = (state.bsmon && state.bsmon.time) || '';
+  const area = (kind, title, list, empty) => `<section class="bsmon-area bsmon-area-${kind}" id="bsmonArea${kind.toUpperCase()}">
+      <div class="bsmon-area-head">
+        <span class="bsmon-area-badge ${kind}">${kind.toUpperCase()}</span>
+        <div class="bsmon-area-titles">
+          <div class="bsmon-area-title">${title}</div>
+          <div class="bsmon-area-sub">最近 1 分钟内触发${updated ? ` · ${esc(updated)} 刷新` : ''}</div>
+        </div>
+        <span class="bsmon-area-count">${list.length} 只</span>
+      </div>
+      <div class="bsmon-area-body">${list.length ? list.map((e) => bsmonItemHTML(e, kind, newSet)).join('') : `<div class="bsmon-area-empty">${empty}</div>`}</div>
+    </section>`;
+  return `<div class="bsmon-areas">
+      ${area('b', '买点 B', bList, '最近 1 分钟暂无买点触发')}
+      ${area('s', '卖点 S', sList, '最近 1 分钟暂无卖点触发')}
+    </div>`;
+}
+function bsmonTodayHTML() {
+  const d = state.bsmon || {};
+  const events = Array.isArray(d.events) ? d.events : [];
+  const newSet = bsmonNewSet();
+  const rows = events.map((e) => {
+    const isNew = newSet.has(e.id);
+    const typ = e.type === 'B' ? 'B' : 'S';
+    const chg = e.change_rate != null ? fmtPctNum(e.change_rate) : '—';
+    return `<tr class="${isNew ? 'new-row' : ''}">
+        <td class="mono">${esc(e.time || '')}</td>
+        <td><span class="code-cell stock-jump" data-action="open-stock" data-symbol="${esc(e.symbol)}">${esc(e.symbol)}</span></td>
+        <td><span class="name-cell stock-jump" data-action="open-stock" data-symbol="${esc(e.symbol)}">${esc(e.name || '—')}</span></td>
+        <td><span class="bs-tag bs-${typ.toLowerCase()}">${typ}</span>${Number(e.hits || 1) > 1 ? `<span class="bsmon-hits" title="1 分钟内重复触发已合并记录">×${esc(e.hits)}</span>` : ''}</td>
+        <td class="num" style="font-weight:650">${e.price != null ? Number(e.price).toFixed(2) : '—'}</td>
+        <td class="chg ${signClass(e.change_rate)}">${esc(chg)}</td>
+        <td class="reason-cell">${esc(e.reason || '')}</td>
+        <td>${esc((e.strategies || []).join('、') || '—')}</td>
+        <td><button class="xq-link stock-btn" data-action="open-stock" data-symbol="${esc(e.symbol)}">走势</button></td>
+      </tr>`;
+  }).join('');
+  const counts = d.counts || {};
+  const body = events.length
+    ? `<div class="table-wrap"><table class="data">
+          <thead><tr><th style="width:88px">时间</th><th style="width:86px">代码</th><th style="width:104px">名称</th><th style="width:92px">信号</th><th style="width:82px" class="r">价位</th><th style="width:86px" class="r">涨跌幅</th><th>触发原因</th><th style="width:190px">盘中预选策略</th><th style="width:70px">走势</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>`
+    : `<div class="bsmon-area-empty" style="padding:26px 8px">今日尚未记录到新触发的 B/S 信号（首次刷新先建立基线，之后每次刷新记录由未触发变为触发的股票）</div>`;
+  return `<div class="card bsmon-today">
+      <div class="card-head" style="padding-bottom:6px">
+        <div class="card-title">今日触发记录 <span class="sub">共 ${events.length} 条 · B ${fmtInt(counts.today_b || 0)} 次 / S ${fmtInt(counts.today_s || 0)} 次 · 按触发时间倒序</span></div>
+      </div>
+      <div class="card-body">${body}</div>
+    </div>`;
+}
+function bsmonStatusText() {
+  const sec = state.bsmonAutoSec;
+  if (!sec) return { text: '手动刷新（未开启自动刷新）', cls: '' };
+  if (state.bsmonFetching) return { text: '正在刷新…', cls: 'wait' };
+  if (state.bsmonAutoError) {
+    const left = state.bsmonNextAt ? Math.max(1, Math.ceil((state.bsmonNextAt - Date.now()) / 1000)) : 0;
+    return { text: state.bsmonAutoError + (left ? `，${left} 秒后重试` : ''), cls: 'error' };
+  }
+  const sess = state.bsmonSession || {};
+  if (!sess.allowed) return { text: '非交易时段，自动刷新已暂停', cls: 'paused' };
+  if (document.hidden) return { text: '页面在后台，自动刷新暂停', cls: 'paused' };
+  if (!state.bsmonNextAt) return { text: '等待安排下一次刷新…', cls: '' };
+  const left = Math.max(0, Math.ceil((state.bsmonNextAt - Date.now()) / 1000));
+  return { text: `约 ${left} 秒后自动刷新`, cls: '' };
+}
+function updateBsMonAutoUI() {
+  const el = document.getElementById('bsmonAutoStatus');
+  if (el) {
+    const st = bsmonStatusText();
+    el.textContent = st.text;
+    el.className = 'intra-auto-status' + (st.cls ? ' ' + st.cls : '');
+  }
+  const sel = document.getElementById('bsmonAutoSel');
+  if (sel && Number(sel.value) !== Number(state.bsmonAutoSec)) sel.value = String(state.bsmonAutoSec);
+  const btn = document.getElementById('btnBsmonRefresh');
+  if (btn) {
+    btn.disabled = !!state.bsmonFetching;
+    const lbl = document.getElementById('bsmonRefreshLbl');
+    if (lbl) lbl.textContent = state.bsmonFetching ? '刷新中…' : '立即刷新';
+  }
+}
+function ensureBsMonTicker() {
+  if (state.bsmonTick) return;
+  state.bsmonTick = setInterval(bsmonAutoTick, 500);
+}
+function stopBsMonAuto() {
+  if (state.bsmonTick) { clearInterval(state.bsmonTick); state.bsmonTick = null; }
+  state.bsmonNextAt = 0;
+  state.bsmonAutoPending = false;
+}
+function renderBsMonAreas() {
+  const el = document.getElementById('bsmonAreas');
+  if (el) el.innerHTML = bsmonAreasHTML();
+}
+function bsmonRecentSigOf() {
+  return bsmonRecentEvents().map((e) => `${e.id}:${e.type}:${e.hits || 1}`).join(',');
+}
+function updateBsMonRecentIfChanged() {
+  if (!poolTabActive() || !state.bsmon) return;
+  const sig = bsmonRecentSigOf();
+  if (sig !== state.bsmonRecentSig) {
+    state.bsmonRecentSig = sig;
+    renderBsMonAreas();
+  }
+}
+async function bsmonAutoTick() {
+  if (!poolTabActive()) { stopBsMonAuto(); return; }
+  updateBsMonAutoUI();
+  updateBsMonRecentIfChanged();
+  const sec = state.bsmonAutoSec;
+  const sess = state.bsmonSession || {};
+  if (!sec || !sess.allowed) return;
+  if (document.hidden) return;
+  if (!state.bsmonNextAt) { state.bsmonNextAt = Date.now() + sec * 1000; return; }
+  if (Date.now() < state.bsmonNextAt) return;
+  if (state.bsmonFetching || state.bsmonAutoPending) return;
+  state.bsmonAutoPending = true;
+  try { await runBsMonRefresh(true); } finally { state.bsmonAutoPending = false; }
+}
+async function runBsMonRefresh(auto) {
+  if (state.bsmonFetching) return;
+  state.bsmonFetching = true;
+  state.bsmonAutoError = '';
+  if (poolTabActive()) {
+    if (auto) updateBsMonAutoUI();
+    else renderBsMon();
+  }
+  try {
+    const d = await api('/api/bs_monitor/refresh', { method: 'POST', body: '{}' });
+    if (d && d.ts) state.bsmonOffset = Number(d.ts) - Date.now() / 1000;
+    if (d && d.session) state.bsmonSession = d.session;
+    state.bsmon = d || null;
+    state.bsmonError = (d && d.ok === false) ? (d.error || d.message || '刷新失败') : '';
+    if (d && d.ok !== false) state.bsmonPoolError = '';
+    state.bsmonNewIds = (d && Array.isArray(d.new_event_ids)) ? d.new_event_ids : [];
+    const sess = state.bsmonSession || {};
+    state.bsmonNextAt = (state.bsmonAutoSec && sess.allowed) ? Date.now() + state.bsmonAutoSec * 1000 : 0;
+    if (!auto && state.bsmonError) toast(state.bsmonError, 'warn');
+  } catch (e) {
+    state.bsmonError = '刷新失败：' + e.message;
+    if (auto) state.bsmonAutoError = '自动刷新失败：' + e.message;
+    else toast(state.bsmonError, 'err');
+    if (state.bsmonAutoSec) state.bsmonNextAt = Date.now() + state.bsmonAutoSec * 1000;
+  } finally {
+    state.bsmonFetching = false;
+    if (poolTabActive()) {
+      renderBsMon();
+      ensureBsMonTicker();
+    }
+  }
+}
+async function enterBsMon() {
+  const view = $('#view');
+  if (!state.bsmon) view.innerHTML = loadingHTML('加载 B/S 监控…');
+  try {
+    const d = await api('/api/bs_monitor');
+    if (d) {
+      if (d.ts) state.bsmonOffset = Number(d.ts) - Date.now() / 1000;
+      state.bsmon = d;
+      if (d.session) state.bsmonSession = d.session;
+      state.bsmonPoolError = d.pool_error || '';
+      if (d.ok !== false) state.bsmonError = '';
+    }
+  } catch (e) {
+    state.bsmonError = '加载 B/S 监控失败：' + e.message;
+  }
+  if (state.page !== 'bsmon') return;
+  renderBsMon();
+  ensureBsMonTicker();
+  const sess = state.bsmonSession || {};
+  if (sess.allowed && !state.bsmonFetching) {
+    await runBsMonRefresh(true);
+  } else {
+    state.bsmonNextAt = (state.bsmonAutoSec && sess.allowed) ? Date.now() + state.bsmonAutoSec * 1000 : 0;
+    updateBsMonAutoUI();
+  }
+}
+function renderBsMon() {
+  const view = $('#view');
+  if (!view) return;
+  if (state.page === 'bsmon' && state.bsmonTab === 'focus') return;
+  const d = state.bsmon || {};
+  const sess = state.bsmonSession || d.session || { allowed: false, phase: '', message: '' };
+  const fetching = !!state.bsmonFetching;
+  const top = `<div class="ops">
+      <div class="ops-left">
+        <div class="ops-title">股票池 B/S 实时监控 <span class="pill ${sess.allowed ? 'amber' : ''}">${esc(sess.phase || (sess.allowed ? '交易中' : '非交易时段'))}</span></div>
+        <div class="ops-desc">以最近一次「盘中预选」股票池为范围，每次刷新用最新价与今日累计成交量重算统一 B/S，记录最近 1 分钟内新触发（由未触发变为触发）的股票，按买点 B / 卖点 S 两个区域展示；仅在内存中记录，不写库、不推飞书。</div>
+      </div>
+      <div class="ops-actions">
+        <div class="intra-auto">
+          <span class="intra-auto-label">刷新频率</span>
+          <select id="bsmonAutoSel" class="intra-select" title="停留在本模块时按所选频率刷新；切换页面或非交易时段自动暂停">
+            ${BSMON_AUTO_OPTIONS.map((o) => `<option value="${o.sec}" ${Number(state.bsmonAutoSec) === o.sec ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+          </select>
+          <span id="bsmonAutoStatus" class="intra-auto-status"></span>
+        </div>
+        <button class="btn btn-primary" id="btnBsmonRefresh" data-action="bsmon-refresh" ${fetching ? 'disabled' : ''}>${ICONS.refresh}<span id="bsmonRefreshLbl">${fetching ? '刷新中…' : '立即刷新'}</span></button>
+      </div>
+    </div>`;
+
+  const pool = d.pool;
+  const poolStrip = `<div class="bsmon-status-line">
+      ${pool && pool.count ? `<span class="pill amber">盘中预选股票池</span><span>股票池 <b style="color:var(--ink)">${fmtInt(pool.count)}</b> 只</span><span>预选扫描于 <b style="color:var(--ink)">${esc(pool.generated_at || '')}</b></span>` : '<span class="pill">盘中预选股票池</span><span>暂无可用股票池</span>'}
+      ${d.last_poll_at ? `<span>上次刷新 <b style="color:var(--ink)">${esc(String(d.last_poll_at).slice(11))}</b></span><span>耗时 ${Number(d.last_duration_sec || 0).toFixed(2)}s</span><span>已评估 ${fmtInt(d.evaluated || 0)} 只${d.missing ? `（跳过 ${fmtInt(d.missing)} 只）` : ''}</span>` : '<span>尚未开始刷新</span>'}
+      <span class="bsmon-legend"><span class="bs-tag bs-b">B</span>买点 <span class="bs-tag bs-s">S</span>卖点</span>
+    </div>`;
+
+  const errMsg = state.bsmonError || state.bsmonPoolError || (d.ok === false ? (d.error || d.message || '') : '');
+  const banners = [];
+  if (!sess.allowed) {
+    banners.push(`<div class="intra-banner">${ICONS.info}<span>${esc(sess.message || '当前不在交易时段')}；自动刷新已暂停，仍可手动刷新查看最近一次状态。</span></div>`);
+  }
+  if (errMsg) {
+    banners.push(`<div class="intra-banner bsmon-err">${ICONS.info}<span>${esc(errMsg)}</span></div>`);
+  }
+  if (d.ok !== false && d.message && !errMsg) {
+    banners.push(`<div class="bsmon-refresh-note">${ICONS.info}<span>${esc(d.message)}</span></div>`);
+  }
+
+  let body = '';
+  if (errMsg && !(pool && pool.count)) {
+    body = `<div class="card empty-state">
+        <div class="empty-ico">${ICONS.bsmon}</div>
+        <div class="big">暂无可监控的盘中预选股票池</div>
+        <div style="margin-bottom:14px">${esc(errMsg)}</div>
+        <button class="btn btn-primary btn-sm" data-action="bsmon-go-intraday">去「盘中预选」</button>
+      </div>`;
+  } else {
+    body = `<div id="bsmonAreas">${bsmonAreasHTML()}</div>${bsmonTodayHTML()}`;
+  }
+  view.innerHTML = `<div class="inner">${bsmonTabBar()}${top}${poolStrip}${banners.join('')}${body}</div>`;
+  state.bsmonRecentSig = bsmonRecentSigOf();
+  updateBsMonAutoUI();
+}
+
+// ── 重点监控页（全局监控） ──
+function focusAutoLabel(sec) {
+  if (sec === 60) return '1 分钟';
+  return sec + ' 秒';
+}
+function focusEventKey(ev, day) {
+  return `${day || ''}|${ev.time || ''}|${ev.type || ''}`;
+}
+function renderFocusAlertHost() {
+  const host = document.getElementById('focusAlertHost');
+  if (!host) return;
+  const alerts = state.focusAlerts || [];
+  host.innerHTML = alerts.map((a) => {
+    const ev = a.ev || {};
+    const isB = ev.type === 'B';
+    return `<div class="focus-alert ${isB ? 'focus-alert-b' : 'focus-alert-s'}">
+        <span class="focus-alert-badge">${isB ? 'B' : 'S'}</span>
+        <div class="focus-alert-main">
+          <div class="focus-alert-title">${isB ? '买点 B 触发' : '卖点 S 触发'} · ${esc(a.name || '')} ${esc(a.symbol || '')}</div>
+          <div class="focus-alert-sub">${esc(ev.time || '')} · 触发价 ${ev.price != null ? Number(ev.price).toFixed(2) : '—'} · ${esc(ev.reason || '')}</div>
+        </div>
+        <button class="btn btn-secondary btn-sm" data-action="focus-alert-view">查看走势</button>
+        <button class="xq-link" data-action="focus-alert-close" data-key="${esc(a.key)}">知道了</button>
+      </div>`;
+  }).join('');
+}
+function updateNavFocusDot() {
+  const dot = document.getElementById('navFocusDot');
+  if (dot) dot.classList.toggle('hidden', !state.focusUnseen);
+  const tabDot = document.getElementById('bsmonFocusTabDot');
+  if (tabDot) tabDot.classList.toggle('hidden', !state.focusUnseen);
+}
+function dismissFocusAlert(key) {
+  state.focusAlerts = (state.focusAlerts || []).filter((a) => a.key !== key);
+  renderFocusAlertHost();
+}
+function focusBeepUnlock() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!state.focusAudioCtx) state.focusAudioCtx = new AC();
+    if (state.focusAudioCtx.state === 'suspended') state.focusAudioCtx.resume().catch(() => {});
+    return state.focusAudioCtx;
+  } catch (e) { return null; }
+}
+function playFocusBeep(type) {
+  try {
+    const ctx = focusBeepUnlock();
+    if (!ctx) return;
+    const t0 = ctx.currentTime + 0.02;
+    const freqs = type === 'B' ? [880, 1175] : [440, 330];
+    freqs.forEach((f, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      gain.gain.setValueAtTime(0.0001, t0 + i * 0.18);
+      gain.gain.exponentialRampToValueAtTime(0.16, t0 + i * 0.18 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.18 + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0 + i * 0.18);
+      osc.stop(t0 + i * 0.18 + 0.17);
+    });
+  } catch (e) { /* 音频播放失败不影响提醒 */ }
+}
+function onFocusNewEvents(d) {
+  const detail = d.detail || {};
+  const symbol = detail.symbol || (d.settings && d.settings.symbol) || '';
+  const name = detail.name || (d.settings && d.settings.name) || '';
+  const date = detail.date || '';
+  (d.new_events || []).forEach((ev) => {
+    const key = `${symbol}|${date}|${ev.time}|${ev.type}`;
+    state.focusAlerts = (state.focusAlerts || []).filter((a) => a.key !== key);
+    state.focusAlerts.unshift({ key, symbol, name, ev });
+    state.focusUnseen = true;
+    if (state.focusSettings && state.focusSettings.sound) playFocusBeep(ev.type);
+  });
+  if ((state.focusAlerts || []).length > 3) state.focusAlerts = state.focusAlerts.slice(0, 3);
+  renderFocusAlertHost();
+  updateNavFocusDot();
+}
+function focusAutoStatusText() {
+  const iv = state.focusIv;
+  const settings = state.focusSettings || {};
+  if (!settings.symbol) return { text: '', cls: '' };
+  if (state.focusBusy) return { text: '正在刷新…', cls: 'wait' };
+  if (!iv) return { text: '手动刷新（未开启自动刷新）', cls: '' };
+  if (state.focusAutoError) {
+    const left = state.focusNextAt ? Math.max(1, Math.ceil((state.focusNextAt - Date.now()) / 1000)) : 0;
+    return { text: state.focusAutoError + (left ? `，${left} 秒后重试` : ''), cls: 'error' };
+  }
+  const sess = state.focusSession || {};
+  if (!sess.allowed) return { text: '非交易时段，自动监控已暂停', cls: 'paused' };
+  if (!state.focusNextAt) return { text: '等待安排下一次刷新…', cls: '' };
+  const left = Math.max(0, Math.ceil((state.focusNextAt - Date.now()) / 1000));
+  return { text: `约 ${left} 秒后自动刷新`, cls: '' };
+}
+function updateFocusAutoUI() {
+  const el = document.getElementById('focusAutoStatus');
+  if (el) {
+    const st = focusAutoStatusText();
+    el.textContent = st.text;
+    el.className = 'intra-auto-status' + (st.cls ? ' ' + st.cls : '');
+  }
+  const sel = document.getElementById('focusIvSel');
+  if (sel && Number(sel.value) !== Number(state.focusIv)) sel.value = String(state.focusIv);
+  const btn = document.getElementById('btnFocusRefresh');
+  if (btn) {
+    const settings = state.focusSettings || {};
+    btn.disabled = !!state.focusBusy || !settings.symbol;
+    const lbl = document.getElementById('focusRefreshLbl');
+    if (lbl) lbl.textContent = state.focusBusy ? '刷新中…' : '立即刷新';
+  }
+}
+function ensureFocusTicker() {
+  if (state.focusTimer) return;
+  state.focusTimer = setInterval(focusTick, 1000);
+}
+async function focusTick() {
+  if (focusTabActive()) updateFocusAutoUI();
+  if (!state.focusBootReady) return;
+  const iv = state.focusIv;
+  const settings = state.focusSettings || {};
+  if (!iv || !settings.symbol) return;
+  if (state.focusBusy || state.focusAutoPending) return;
+  const sess = state.focusSession || {};
+  if (!sess.allowed) {
+    const now = Date.now();
+    if (state.focusSessionCheckAt && now < state.focusSessionCheckAt) return;
+    state.focusSessionCheckAt = now + 30000;
+    try {
+      const d = await api('/api/focus');
+      state.focusSession = d.session || state.focusSession;
+      if (d.settings && state.focusSettings) state.focusSettings.webhook_configured = !!d.settings.webhook_configured;
+      if ((state.focusSession || {}).allowed) {
+        state.focusNextAt = Date.now() + 500;
+        state.focusSessionCheckAt = 0;
+      }
+    } catch (e) { /* 网络异常下轮再试 */ }
+    return;
+  }
+  state.focusSessionCheckAt = 0;
+  if (!state.focusNextAt) { state.focusNextAt = Date.now() + iv * 1000; return; }
+  if (Date.now() < state.focusNextAt) return;
+  state.focusAutoPending = true;
+  try { await runFocusRefresh(true); } finally { state.focusAutoPending = false; }
+}
+async function loadFocusBoot() {
+  try {
+    const d = await api('/api/focus');
+    state.focusSettings = d.settings || state.focusSettings;
+    state.focusSession = d.session || state.focusSession;
+    state.focusBootReady = true;
+    const settings = state.focusSettings || {};
+    if (settings.symbol && (state.focusSession || {}).allowed && state.focusIv && !state.focusNextAt) {
+      state.focusNextAt = Date.now() + 800;
+    }
+    ensureFocusTicker();
+    updateNavFocusDot();
+    if (focusTabActive() && !state.focusBusy) renderFocus();
+  } catch (e) {
+    setTimeout(() => { if (!state.focusBootReady) loadFocusBoot(); }, 5000);
+  }
+}
+async function runFocusRefresh(auto) {
+  if (state.focusBusy) return;
+  state.focusBusy = true;
+  state.focusAutoError = '';
+  if (focusTabActive()) {
+    if (auto) updateFocusAutoUI();
+    else renderFocus();
+  }
+  try {
+    const d = await api('/api/focus/refresh', { method: 'POST', body: '{}' });
+    if (d && d.settings) state.focusSettings = d.settings;
+    if (d && d.session) state.focusSession = d.session;
+    if (d && d.ok) {
+      state.focus = d;
+      state.focusError = '';
+      state.focusNewKeys = new Set((d.new_events || []).map((ev) => focusEventKey(ev, (d.detail || {}).date)));
+      state.focusFeishuNote = (d.feishu && d.feishu.error) ? d.feishu.error : ((d.feishu && d.feishu.sent) ? `已推送飞书（${d.feishu.sent} 条）` : '');
+      if (d.new_events && d.new_events.length) onFocusNewEvents(d);
+      const sess = state.focusSession || {};
+      state.focusNextAt = (state.focusIv && sess.allowed) ? Date.now() + state.focusIv * 1000 : 0;
+    } else {
+      const msg = (d && (d.error || d.message)) || '刷新失败';
+      state.focusError = msg;
+      if (auto) state.focusAutoError = '自动刷新失败：' + msg;
+      else toast(msg, 'warn');
+      state.focusNextAt = (state.focusIv && (state.focusSession || {}).allowed) ? Date.now() + state.focusIv * 1000 : 0;
+      if (d && d.code === 'no_symbol') {
+        state.focusSettings = d.settings || state.focusSettings;
+        state.focus = null;
+      }
+    }
+  } catch (e) {
+    state.focusError = '刷新失败：' + e.message;
+    if (auto) state.focusAutoError = '自动刷新失败：' + e.message;
+    else toast(state.focusError, 'err');
+    if (state.focusIv) state.focusNextAt = Date.now() + state.focusIv * 1000;
+  } finally {
+    state.focusBusy = false;
+    if (focusTabActive()) {
+      const activeEl = document.activeElement;
+      const activeId = activeEl && activeEl.id;
+      const selStart = activeId === 'focusSearch' ? activeEl.selectionStart : null;
+      renderFocus();
+      if (activeId === 'focusSearch') {
+        const el = document.getElementById('focusSearch');
+        if (el) {
+          el.focus();
+          if (selStart != null) { try { el.setSelectionRange(selStart, selStart); } catch (e) { /* ignore */ } }
+        }
+      }
+    }
+  }
+}
+async function setFocusStock(q) {
+  const query = (q || '').trim();
+  if (!query) { toast('请输入股票代码或名称', 'warn'); return false; }
+  try {
+    const res = await api('/api/focus/set', { method: 'POST', body: JSON.stringify({ q: query }) });
+    state.focusSettings = res.settings;
+    state.focus = null;
+    state.focusError = '';
+    state.focusAutoError = '';
+    state.focusSearchDraft = '';
+    state.focusSuggestions = [];
+    state.focusAlerts = [];
+    state.focusNewKeys = new Set();
+    state.focusFeishuNote = '';
+    state.focusUnseen = false;
+    state.focusNextAt = 0;
+    state.focusSessionCheckAt = 0;
+    renderFocusAlertHost();
+    updateNavFocusDot();
+    toast(`已设为重点监控：${res.settings.name || ''} ${res.settings.symbol}`.trim(), 'ok');
+    if (!focusTabActive()) await navigate('focus');
+    else await runFocusRefresh(true);
+    return true;
+  } catch (e) {
+    state.focusSuggestions = e.suggestions || [];
+    state.focusError = '设置失败：' + e.message;
+    if (focusTabActive()) renderFocus();
+    else toast(state.focusError, 'err');
+    return false;
+  }
+}
+async function clearFocus() {
+  try {
+    const res = await api('/api/focus/settings', { method: 'POST', body: JSON.stringify({ clear: true }) });
+    state.focusSettings = res.settings;
+    state.focus = null;
+    state.focusAlerts = [];
+    state.focusNewKeys = new Set();
+    state.focusError = '';
+    state.focusFeishuNote = '';
+    state.focusNextAt = 0;
+    state.focusUnseen = false;
+    state.focusSearchDraft = '';
+    state.focusSuggestions = [];
+    renderFocusAlertHost();
+    updateNavFocusDot();
+    if (focusTabActive()) renderFocus();
+    toast('已取消重点监控', 'ok');
+  } catch (e) { toast('取消失败：' + e.message, 'err'); }
+}
+async function saveFocusSetting(patch) {
+  try {
+    const res = await api('/api/focus/settings', { method: 'POST', body: JSON.stringify(patch) });
+    if (res.settings) state.focusSettings = res.settings;
+    if (patch.feishu === true && res.settings && !res.settings.webhook_configured) {
+      toast('已开启飞书推送，但尚未配置 Webhook（设置 → 飞书推送）', 'warn');
+    }
+    if (focusTabActive()) renderFocus();
+  } catch (e) {
+    toast('保存设置失败：' + e.message, 'err');
+    if (focusTabActive()) renderFocus();
+  }
+}
+async function enterFocus() {
+  stopBsMonAuto();
+  state.focusUnseen = false;
+  updateNavFocusDot();
+  const view = $('#view');
+  if (!state.focusBootReady) {
+    if (!state.focusSettings) view.innerHTML = loadingHTML('加载重点监控…');
+    try {
+      const d = await api('/api/focus');
+      state.focusSettings = d.settings || state.focusSettings;
+      state.focusSession = d.session || state.focusSession;
+      state.focusBootReady = true;
+    } catch (e) {
+      state.focusError = '加载重点监控失败：' + e.message;
+    }
+  }
+  if (!focusTabActive()) return;
+  ensureFocusTicker();
+  renderFocus();
+  const settings = state.focusSettings || {};
+  if (settings.symbol && !state.focusBusy) {
+    await runFocusRefresh(true);
+  }
+}
+function focusQuickChips() {
+  const list = (state.intraday && state.intraday.stocks) || [];
+  const seen = {};
+  const items = [];
+  for (const s of list) {
+    if (s.symbol && !seen[s.symbol]) { seen[s.symbol] = 1; items.push(s); }
+    if (items.length >= 5) break;
+  }
+  if (!items.length) return '';
+  return `<div class="chips stock-chips" id="focusQuickChips"><span class="sub">盘中预选快速设置：</span>${items.map((s) => `<button class="chip stock-chip" data-action="focus-suggestion" data-symbol="${esc(s.symbol)}">${esc(s.symbol)} ${esc(s.name || '')}</button>`).join('')}</div>`;
+}
+function renderFocus() {
+  const view = $('#view');
+  if (!view) return;
+  const settings = state.focusSettings || {};
+  const sess = state.focusSession || {};
+  const symbol = settings.symbol || '';
+  const busy = !!state.focusBusy;
+  const d = (state.focus && state.focus.detail && state.focus.detail.symbol === symbol) ? state.focus.detail : null;
+  const top = `<div class="ops">
+      <div class="ops-left">
+        <div class="ops-title">个股重点监控 <span class="pill ${sess.allowed ? 'amber' : ''}">${esc(sess.phase || (sess.allowed ? '交易中' : '非交易时段'))}</span></div>
+        <div class="ops-desc">盯住一只股票的实时分时与统一 B/S 点；新触发买点 B / 卖点 S 时在任意页面顶部弹提醒条，按开关播放提示音或推送飞书。监控全局运行，切换页面不会停止。</div>
+      </div>
+      <div class="ops-actions">
+        <div class="intra-auto">
+          <span class="intra-auto-label">刷新频率</span>
+          <select id="focusIvSel" class="intra-select" title="交易时段内全局按所选间隔刷新；可切换为手动刷新">
+            ${FOCUS_IV_OPTIONS.map((o) => `<option value="${o.sec}" ${Number(state.focusIv) === o.sec ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+          </select>
+          <span id="focusAutoStatus" class="intra-auto-status"></span>
+        </div>
+        <button class="btn btn-primary" id="btnFocusRefresh" data-action="focus-refresh" ${(busy || !symbol) ? 'disabled' : ''}>${ICONS.refresh}<span id="focusRefreshLbl">${busy ? '刷新中…' : '立即刷新'}</span></button>
+      </div>
+    </div>`;
+
+  const searchCard = `<div class="card focus-search-card">
+      <div class="focus-search-row">
+        <div class="search-wrap focus-search-wrap">${ICONS.search}<input class="search" id="focusSearch" placeholder="输入代码或名称，如 301053 或 远信工业" value="${esc(state.focusSearchDraft || '')}" autocomplete="off" /></div>
+        <button class="btn btn-primary btn-sm" data-action="focus-set">${symbol ? '换股 / 设为重点' : '设为重点监控'}</button>
+        ${symbol ? '<button class="btn btn-secondary btn-sm" data-action="focus-clear" title="取消当前重点监控股票">取消重点</button>' : ''}
+        <span class="sub focus-current">${symbol ? `当前重点：${esc(settings.name || '')} ${esc(symbol)}` : '尚未设置重点监控股票'}</span>
+      </div>
+      ${(state.focusSuggestions && state.focusSuggestions.length) ? `<div class="chips stock-chips" id="focusSugChips"><span class="sub">匹配到多只，请选择：</span>${state.focusSuggestions.map((x) => `<button class="chip stock-chip" data-action="focus-suggestion" data-symbol="${esc(x.symbol)}">${esc(x.symbol)} ${esc(x.name)}</button>`).join('')}</div>` : ''}
+      ${focusQuickChips()}
+    </div>`;
+
+  const banners = [];
+  if (!sess.allowed && (symbol || state.focusError)) {
+    banners.push(`<div class="intra-banner">${ICONS.info}<span>${esc(sess.message || '当前不在交易时段')}；自动监控已暂停，仍可手动刷新查看最近一个交易日的分时与 B/S 记录。</span></div>`);
+  }
+  if (state.focusError) banners.push(`<div class="intra-banner bsmon-err">${ICONS.info}<span>${esc(state.focusError)}</span></div>`);
+  if (symbol && state.focusFeishuNote) banners.push(`<div class="intra-banner focus-feishu-note">${ICONS.info}<span>${esc(state.focusFeishuNote)}</span></div>`);
+
+  let body = '';
+  if (!symbol) {
+    body = `<div class="card empty-state">
+        <div class="empty-ico">${ICONS.focus}</div>
+        <div class="big">还没有设置重点监控股票</div>
+        <div style="margin-bottom:12px">在上方输入 6 位代码或名称，点「设为重点监控」；设置后会从建立基线开始监控，新触发的 B/S 会在任意页面顶部提醒。</div>
+        <div class="hint" style="max-width:660px;margin:0 auto;line-height:1.8">也可以在「个股走势」「盘中预选」「B/S 监控」里点股票旁的「重点」快速设为重点监控。设置会被记住，下次打开软件自动恢复监控。</div>
+      </div>`;
+  } else if (!d && (busy || !state.focusError)) {
+    body = `<div class="card loading-box"><div class="spinner dark"></div><div>加载重点监控行情…</div></div>`;
+  } else if (!d) {
+    body = `<div class="card empty-state"><div class="big">暂无该股票的实时数据</div><div>${esc(state.focusError || '点击「立即刷新」重试，或换一只股票。')}</div></div>`;
+  } else {
+    body = focusDetailHTML(d, settings);
+  }
+  view.innerHTML = `<div class="inner">${bsmonTabBar()}${top}${searchCard}${banners.join('')}${body}</div>`;
+  if (d) drawStockMinute(d, 'focusMinuteSvg', 'focusMinuteRead');
+  updateFocusAutoUI();
+}
+function focusDetailHTML(d, settings) {
+  const q = d.quote || {};
+  const cls = signClass(q.change_rate);
+  const evs = d.events || [];
+  const latest = evs.length ? evs[evs.length - 1] : null;
+  const statusPill = latest
+    ? `<span class="pill ${latest.type === 'B' ? 'red' : 'green'}" title="最近一次触发的统一 B/S 事件">最近事件 ${latest.type} · ${esc(latest.time)}</span>`
+    : '<span class="pill">今日暂无 B/S 信号</span>';
+  const avg = (d.minutes && d.minutes.length) ? d.minutes[d.minutes.length - 1].avg : 0;
+  const metrics = [
+    ['今开', Number(q.open).toFixed(2)],
+    ['最高', Number(q.high).toFixed(2)],
+    ['最低', Number(q.low).toFixed(2)],
+    ['昨收', Number(q.prev_close).toFixed(2)],
+    ['均价', avg ? Number(avg).toFixed(2) : '—'],
+    ['成交量', fmtStockVol(q.volume)],
+    ['成交额', fmtStockAmt(q.amount)],
+  ].map((x) => `<div class="stock-metric"><span class="sub">${x[0]}</span><b>${x[1]}</b></div>`).join('');
+  const newKeys = state.focusNewKeys || new Set();
+  const timeline = evs.length
+    ? evs.slice().reverse().map((e) => {
+        const isNew = newKeys.has(focusEventKey(e, d.date));
+        const isB = e.type === 'B';
+        return `<div class="focus-tl-item ${isB ? 'focus-tl-b' : 'focus-tl-s'}${isNew ? ' is-new' : ''}">
+            <span class="bs-tag ${isB ? 'bs-b' : 'bs-s'}">${e.type}</span>
+            <div class="focus-tl-main">
+              <div class="focus-tl-top"><span class="focus-tl-time">${esc(e.time)}</span><span class="focus-tl-price ${isB ? 'up' : 'down'}">${Number(e.price).toFixed(2)}</span>${isNew ? '<span class="tag tag-new">新</span>' : ''}</div>
+              <div class="focus-tl-reason" title="${esc(e.reason || '')}">${esc(e.reason || (e.rules || []).join('；'))}</div>
+            </div>
+          </div>`;
+      }).join('')
+    : '<div class="focus-tl-empty">今日暂无 B/S 触发<br><span>首次刷新先建立基线，之后新触发才记录并提醒</span></div>';
+  const webhookNote = settings.feishu && !settings.webhook_configured
+    ? '<div class="focus-set-warn">尚未配置飞书 Webhook，开启后也不会推送；可到「设置 → 飞书推送」配置。</div>' : '';
+  const feishuDesc = settings.feishu
+    ? (settings.webhook_configured ? '新触发时推送到已配置的飞书群（与选股推送同一机器人）' : '已开启，但尚未配置 Webhook（设置 → 飞书推送）')
+    : '默认关闭；开启后新 B / S 触发推一条卡片到飞书';
+  return `<div class="card stock-head-card">
+      <div class="stock-head">
+        <div class="stock-head-main">
+          <div class="stock-title-line">
+            <span class="stock-name">${esc(d.name || settings.name || '')}</span><span class="stock-code">${esc(d.symbol || '')}</span>
+            <span class="tag tag-overlap focus-tag" title="当前正在重点监控">重点监控中</span>
+            ${statusPill}
+          </div>
+          <div class="stock-price-line">
+            <span class="stock-price ${cls}">${Number(q.price).toFixed(2)}</span>
+            <span class="stock-chg ${cls}">${Number(q.change) >= 0 ? '+' : ''}${Number(q.change).toFixed(2)} ${Number(q.change_rate) >= 0 ? '+' : ''}${Number(q.change_rate).toFixed(2)}%</span>
+            <span class="sub">更新于 ${esc(q.time || '')} · 拉取 ${esc(d.updated_at || '')} · 交易日 ${esc(d.date || '')}</span>
+          </div>
+          <div class="stock-events-line"><span class="sub">今日 B/S：</span>${evs.length ? evs.map((e) => `<span class="bs-tag ${e.type === 'B' ? 'bs-b' : 'bs-s'}" title="${esc(e.reason || '')}">${e.type} ${esc(e.time)} @${Number(e.price).toFixed(2)}</span>`).join('') : '<span class="stock-none">今日暂无 B/S 触发</span>'}</div>
+        </div>
+        <div class="stock-metrics">${metrics}</div>
+      </div>
+    </div>
+    <div class="focus-row2">
+      <div class="card stock-chart-card focus-chart-card">
+        <div class="card-head" style="padding-bottom:4px">
+          <div class="card-title">实时分时与 B/S 触发 <span class="sub">蓝线分时价 / 黄线均价 / 虚线昨收 · 红 B 买点标在下方，绿 S 卖点标在上方</span></div>
+          <span class="sub" id="focusMinuteRead">移动鼠标查看某一分钟</span>
+        </div>
+        <div class="card-body"><svg id="focusMinuteSvg" class="stock-svg" viewBox="0 0 720 300" role="img" aria-label="重点监控分时走势与 B/S 触发点"></svg></div>
+        <div class="card-body focus-chart-note"><span class="sub">每分钟按四套通达信公式统一回算，触发后标记固定在对应价位并保留；同一方向在出现反向信号前不重复标记。悬停 B/S 标记可看时间、价位与命中原因。</span></div>
+      </div>
+      <div class="focus-side">
+        <div class="card">
+          <div class="card-head" style="padding-bottom:4px"><div class="card-title">今日 B/S 触发 <span class="sub">共 ${evs.length} 次 · 最新在上</span></div></div>
+          <div class="card-body focus-tl">${timeline}</div>
+        </div>
+        <div class="card">
+          <div class="card-head" style="padding-bottom:2px"><div class="card-title">提醒方式 <span class="sub">仅对本股票 · 全局生效</span></div></div>
+          <div class="card-body">
+            <div class="focus-set-row">
+              <div><div class="focus-set-label">页面醒目提示</div><div class="focus-set-desc">新触发时任意页面顶部弹红 / 绿提醒条，侧栏「重点监控」显示红点</div></div>
+              <span class="pill amber" style="white-space:nowrap">始终开启</span>
+            </div>
+            <div class="focus-set-row">
+              <div><div class="focus-set-label">提示音</div><div class="focus-set-desc">新 B / S 触发时播放短提示音（B 高音、S 低音）</div></div>
+              <label class="switch light" title="提示音开关"><input type="checkbox" id="focusSoundChk" ${settings.sound ? 'checked' : ''}><span class="track"></span></label>
+            </div>
+            <div class="focus-set-row">
+              <div><div class="focus-set-label">飞书推送</div><div class="focus-set-desc">${esc(feishuDesc)}</div></div>
+              <label class="switch light" title="飞书推送开关"><input type="checkbox" id="focusFeishuChk" ${settings.feishu ? 'checked' : ''}><span class="track"></span></label>
+            </div>
+            ${webhookNote}
+            <div class="hint" style="margin-top:8px;line-height:1.7">自动监控只在交易时段运行（页面不在本模块也会继续监控）；非交易时段、手动档或未设置股票时暂停。监控记录仅保存在内存中，不写库、不推选股记录。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="hint" style="padding:2px 4px 0;line-height:1.8">${esc(d.notice || '')}</div>`;
 }
 
 // ── 龙虎榜页 ──
@@ -2665,6 +3609,67 @@ async function handleAction(action, el) {
       renderStock();
       break;
     }
+    case 'bsmon-tab': {
+      const tab = el.dataset.tab === 'focus' ? 'focus' : 'pool';
+      if (state.page === 'bsmon' && state.bsmonTab === tab) break;
+      state.bsmonTab = tab;
+      if (tab === 'focus') {
+        stopBsMonAuto();
+        await enterFocus();
+      } else {
+        state.bsmonNextAt = 0;
+        ensureBsMonTicker();
+        await enterBsMon();
+      }
+      break;
+    }
+    case 'bsmon-refresh': {
+      await runBsMonRefresh(false);
+      break;
+    }
+    case 'bsmon-go-intraday': {
+      await navigate('intraday');
+      break;
+    }
+    case 'focus-refresh': {
+      await runFocusRefresh(false);
+      break;
+    }
+    case 'focus-set': {
+      const input = document.getElementById('focusSearch');
+      const q = (input && input.value || state.focusSearchDraft || '').trim();
+      await setFocusStock(q);
+      break;
+    }
+    case 'focus-suggestion': {
+      const sym = el.dataset.symbol || '';
+      if (sym) await setFocusStock(sym);
+      break;
+    }
+    case 'focus-clear': {
+      await clearFocus();
+      break;
+    }
+    case 'focus-alert-close': {
+      dismissFocusAlert(el.dataset.key || '');
+      break;
+    }
+    case 'focus-alert-view': {
+      await navigate('focus');
+      break;
+    }
+    case 'set-focus': {
+      const sym = (el.dataset.symbol || '').trim();
+      if (!sym) break;
+      const cur = (state.focusSettings || {}).symbol || '';
+      if (sym === cur) {
+        if (!focusTabActive()) await navigate('focus');
+        else toast('已在重点监控该股票', 'ok');
+        break;
+      }
+      await setFocusStock(sym);
+      break;
+    }
     case 'intraday-filter': {
       state.intradayFilter = el.dataset.key || 'all';
       renderIntraday();
@@ -2889,7 +3894,11 @@ function bindEvents() {
       return;
     }
     const nav = ev.target.closest('.nav-item');
-    if (nav) { await navigate(nav.dataset.page); return; }
+    if (nav) {
+      if (nav.dataset.page === 'bsmon') state.bsmonTab = 'pool';
+      await navigate(nav.dataset.page);
+      return;
+    }
     const el = ev.target.closest('[data-action]');
     if (el) {
       if (el.tagName === 'A') ev.preventDefault();
@@ -2899,6 +3908,48 @@ function bindEvents() {
 
   document.addEventListener('change', async (ev) => {
     const t = ev.target;
+    if (t && t.id === 'focusIvSel') {
+      const sec = parseInt(t.value, 10) || 0;
+      state.focusIv = [0, 10, 30, 60].includes(sec) ? sec : FOCUS_DEFAULT_IV;
+      try { localStorage.setItem(FOCUS_IV_KEY, String(state.focusIv)); } catch (e) { /* ignore */ }
+      state.focusAutoError = '';
+      state.focusNextAt = 0;
+      if (state.focusIv) {
+        const sess = state.focusSession || {};
+        if (sess.allowed) state.focusNextAt = Date.now() + state.focusIv * 1000;
+        ensureFocusTicker();
+        toast(`重点监控自动刷新：每 ${focusAutoLabel(state.focusIv)}`, 'ok');
+      } else {
+        toast('重点监控已切换为手动刷新', 'ok');
+      }
+      updateFocusAutoUI();
+      return;
+    }
+    if (t && t.id === 'focusSoundChk') {
+      await saveFocusSetting({ sound: !!t.checked });
+      return;
+    }
+    if (t && t.id === 'focusFeishuChk') {
+      await saveFocusSetting({ feishu: !!t.checked });
+      return;
+    }
+    if (t && t.id === 'bsmonAutoSel') {
+      const sec = parseInt(t.value, 10) || 0;
+      state.bsmonAutoSec = [0, 10, 30, 60, 120].includes(sec) ? sec : BSMON_DEFAULT_SEC;
+      try { localStorage.setItem(BSMON_AUTO_KEY, String(state.bsmonAutoSec)); } catch (e) { /* ignore */ }
+      state.bsmonAutoError = '';
+      state.bsmonNextAt = 0;
+      const sess = state.bsmonSession || {};
+      if (state.bsmonAutoSec) {
+        if (sess.allowed) state.bsmonNextAt = Date.now() + state.bsmonAutoSec * 1000;
+        ensureBsMonTicker();
+        toast(`B/S 监控自动刷新：每 ${bsmonAutoLabel(state.bsmonAutoSec)}`, 'ok');
+      } else {
+        toast('B/S 监控已切换为手动刷新', 'ok');
+      }
+      updateBsMonAutoUI();
+      return;
+    }
     if (t && t.id === 'intradayAutoSel') {
       const sec = parseInt(t.value, 10) || 0;
       state.intradayAutoSec = [0, 30, 60, 120].includes(sec) ? sec : 60;
@@ -2999,7 +4050,9 @@ function bindEvents() {
 
   document.addEventListener('input', (ev) => {
     const t = ev.target;
-    if (t && t.id === 'selSearch') {
+    if (t && t.id === 'focusSearch') {
+      state.focusSearchDraft = t.value || '';
+    } else if (t && t.id === 'selSearch') {
       state.search = t.value || '';
       renderStockRows();
     } else if (t && t.id === 'intradaySearch') {
@@ -3049,6 +4102,11 @@ function bindEvents() {
     if (ev.key === 'Enter' && ev.target && ev.target.id === 'webhookInput') {
       handleAction('save-webhook', ev.target);
     }
+    if (ev.key === 'Enter' && ev.target && ev.target.id === 'focusSearch') {
+      const q = (ev.target.value || '').trim();
+      if (q) await setFocusStock(q);
+      return;
+    }
     if (ev.key === 'Enter' && ev.target && ev.target.id === 'stockSearch') {
       const q = (ev.target.value || '').trim();
       if (q) {
@@ -3088,6 +4146,9 @@ async function init() {
     }
     updateSidebar();
     updateGlobalPill();
+    ensureFocusTicker();
+    document.addEventListener('pointerdown', () => { focusBeepUnlock(); }, { once: true });
+    loadFocusBoot();
     await navigate('overview');
     // 空闲时预热龙虎榜、盘中状态与版本更新检查，避免首次点击菜单时等待网络
     setTimeout(() => {

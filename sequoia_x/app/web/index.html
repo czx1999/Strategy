@@ -40,6 +40,10 @@
         <a class="nav-item" data-page="stock">
           <span class="nav-ico" data-icon="stock"></span><span>个股走势</span>
         </a>
+        <a class="nav-item" data-page="bsmon">
+          <span class="nav-ico" data-icon="bsmon"></span><span>B/S 监控</span>
+          <span class="nav-dot hidden" id="navFocusDot" title="重点监控有新触发的 B/S 信号"></span>
+        </a>
         <a class="nav-item" data-page="lhb">
           <span class="nav-ico" data-icon="lhb"></span><span>龙虎榜</span>
         </a>
@@ -76,6 +80,7 @@
         </div>
       </header>
       <div id="updateBanner" class="update-banner hidden"></div>
+      <div id="focusAlertHost" class="focus-alert-host"></div>
       <main id="view" class="view"></main>
     </div>
   </div>
