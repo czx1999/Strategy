@@ -741,3 +741,52 @@ table.data tbody tr.resonance-row td:first-child { box-shadow: inset 3px 0 0 #e8
 table.data tbody tr.new-row td { background: #f2f7ff; }
 table.data tbody tr.new-row:hover td { background: #e8f1ff; }
 table.data tbody tr.new-row td:first-child { box-shadow: inset 3px 0 0 #3b82f6; }
+
+/* ── 盘中预选：B/S 点行内徽章 ── */
+.bs-tag {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 1px 5px; margin: 1px 4px 1px 0; border-radius: 5px;
+  font-size: 10.5px; font-weight: 800; line-height: 1.5;
+  white-space: nowrap; vertical-align: 1px;
+}
+.bs-tag.bs-b { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
+.bs-tag.bs-s { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+.bs-legend {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  font-size: 12px; color: var(--muted); line-height: 1.7;
+  padding: 6px 2px 0;
+}
+
+
+/* ── 个股走势页 ── */
+.stock-search-card { padding: 12px 16px; }
+.stock-search-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stock-search-wrap { position: relative; margin-left: 0; flex: 1 1 320px; max-width: 520px; }
+.stock-search-wrap .search { width: 100%; padding-left: 32px; height: 36px; }
+.stock-chips { margin: 10px 0 0; }
+.stock-chip { cursor: pointer; border: 1px solid var(--line); background: #f8fafc; color: var(--ink-2); border-radius: 999px; padding: 3px 10px; font-size: 12px; }
+.stock-chip:hover { border-color: #cbd5e1; background: #eef2f7; }
+.stock-head-card { padding: 16px 18px; }
+.stock-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; flex-wrap: wrap; }
+.stock-title-line { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.stock-name { font-size: 19px; font-weight: 750; color: var(--ink); }
+.stock-code { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+.stock-price-line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.stock-price { font-size: 30px; font-weight: 750; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.stock-chg { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stock-price.pos, .stock-chg.pos { color: var(--up); }
+.stock-price.neg, .stock-chg.neg { color: var(--down); }
+.stock-price.weak, .stock-chg.weak { color: var(--muted); }
+.stock-events-line { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 8px; min-height: 22px; }
+.stock-none { font-size: 12px; color: var(--muted); }
+.stock-metrics { display: flex; gap: 18px; flex-wrap: wrap; padding-top: 4px; }
+.stock-metric { display: flex; flex-direction: column; gap: 2px; min-width: 58px; }
+.stock-metric .sub { font-size: 11.5px; color: var(--muted); }
+.stock-metric b { font-size: 13px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+.stock-chart-card { padding-bottom: 8px; }
+.stock-svg { width: 100%; height: auto; display: block; margin-top: 2px; }
+.stock-jump { cursor: pointer; }
+.stock-jump:hover { color: var(--blue); text-decoration: underline; }
+.stock-btn { color: var(--blue); }
+.bs-tag { margin-right: 0; }
+.bs-legend .bs-tag { margin-right: 2px; }

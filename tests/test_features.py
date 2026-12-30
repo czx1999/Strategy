@@ -192,9 +192,9 @@ def test_lhb_offline_falls_back_to_cache(app_data, monkeypatch):
 # ── 自定义策略 ──
 
 def test_custom_builtins_seeded_and_editable(app_data):
-    """8 个内置策略写入策略库后，和自定义策略一样支持增删改查、导入导出。"""
+    """9 个内置策略写入策略库后，和自定义策略一样支持增删改查、导入导出。"""
     items = custom.list_strategies()
-    assert len(items) == 8
+    assert len(items) == 9
     assert all(s.get("builtin") for s in items)
     assert [s["key"] for s in items] == [
         "MaVolumeStrategy",
@@ -204,12 +204,16 @@ def test_custom_builtins_seeded_and_editable(app_data):
         "UptrendLimitDownStrategy",
         "RpsBreakoutStrategy",
         "TripleVolumeStrategy",
+        "VolumeMainForceBullStrategy",
         "PrivatePlacementStrategy",
     ]
     assert items[0]["summary"] == "MA5上穿MA20（金叉） 且 量能比（较20日均量） >= 1.5倍"
     # RPS 与定增公告也能用条件积木表达
     assert "120日RPS排名" in items[5]["summary"]
-    assert items[7]["summary"] == "近期有定增公告"
+    assert "3倍量" not in items[7]["summary"]
+    assert "近5日主力净流入" in items[7]["summary"]
+    assert "均线多头排列" in items[7]["summary"]
+    assert items[8]["summary"] == "近期有定增公告"
 
     # 改：直接编辑内置策略条件并保存，id/key 保持不变
     ma = custom.get_strategy("MaVolumeStrategy")
@@ -238,14 +242,15 @@ def test_custom_builtins_seeded_and_editable(app_data):
     assert custom.delete_strategy("TripleVolumeStrategy") is True
     keys = [s["key"] for s in custom.list_strategies()]
     assert "TripleVolumeStrategy" not in keys
-    assert len([s for s in keys if not s.startswith("custom_")]) == 7
+    assert len([s for s in keys if not s.startswith("custom_")]) == 8
 
-    # 恢复内置默认：8 个内置策略全部重置，自定义策略保留
+    # 恢复内置默认：9 个内置策略全部重置，自定义策略保留
     restored = custom.restore_builtins()
-    assert restored["restored"] == 8
+    assert restored["restored"] == 9
     labels = [(s["key"], s["name"]) for s in restored["strategies"]]
     assert ("MaVolumeStrategy", "均线放量") in labels
     assert ("TripleVolumeStrategy", "三倍量") in labels
+    assert ("VolumeMainForceBullStrategy", "倍量主力多头") in labels
     assert any(k.startswith("custom_") for k, _ in labels)
     # 直接查询导出内容不受外部修改影响
     payload2 = custom.export_payload("TripleVolumeStrategy")
@@ -255,7 +260,7 @@ def test_custom_builtins_seeded_and_editable(app_data):
 
 def test_custom_crud_roundtrip(app_data):
     first = custom.list_strategies()
-    assert len([s for s in first if s.get("builtin")]) == 8
+    assert len([s for s in first if s.get("builtin")]) == 9
     assert [s for s in first if not s.get("builtin")] == []
     item = custom.save_strategy(
         {
@@ -274,7 +279,7 @@ def test_custom_crud_roundtrip(app_data):
     assert item["summary"] == "1日涨跌幅 >= 5% 且 量能比（较20日均量） >= 1.5倍 且 非（今日收阳）"
     custom_only = lambda: [s for s in custom.list_strategies() if not s.get("builtin")]
     assert len(custom_only()) == 1
-    assert len(custom.list_strategies()) == 9
+    assert len(custom.list_strategies()) == 10
 
     # 名称重复
     with pytest.raises(ValueError, match="已存在"):
@@ -302,7 +307,7 @@ def test_custom_crud_roundtrip(app_data):
     assert updated["enabled"] is False
     assert len(custom_only()) == 1
     assert [s for s in custom.enabled_strategies() if not s.get("builtin")] == []
-    assert len(custom.enabled_strategies()) == 8
+    assert len(custom.enabled_strategies()) == 9
 
     meta = custom.meta_for_key(custom.strategy_key(item["id"]))
     assert meta and meta["label"] == "放量突破 v2"
@@ -337,8 +342,8 @@ def test_custom_import_export(app_data):
         custom.import_strategies("not json")
 
     all_payload = custom.export_payload("")
-    # 8 个内置策略 + 策略A + 导入副本 + 策略B
-    assert len(all_payload["strategies"]) == 11
+    # 9 个内置策略 + 策略A + 导入副本 + 策略B
+    assert len(all_payload["strategies"]) == 12
 
 
 def test_runner_integrates_custom_strategy(app_data, monkeypatch):
@@ -721,3 +726,196 @@ def test_fast_snapshot_parser_matches_fields():
     assert first["成交额"] == 105000000.0
     assert first["时间戳"] == "14:59:58"
     assert df.iloc[1]["代码"] == "920000"
+
+
+def test_new_strategy_conditions_and_migration(app_data, monkeypatch):
+    """倍量主力多头：条件校验、内置模板、资金流数据接入与旧策略库迁移。"""
+    from sequoia_x.app import fundflow
+
+    meta = custom.CATALOG_MAP
+    assert "main_net_inflow" in meta and "ma_bull_align" in meta
+    with pytest.raises(ValueError):
+        custom._normalize(
+            {"name": "坏多头", "logic": "AND", "conditions": [{"type": "ma_bull_align", "p1": 20, "p2": 10, "p3": 5, "p4": 60}]},
+            keep_id=False,
+        )
+
+    # 旧版策略库（version=2）：用户删过三倍量；升级后只补新增内置策略，不恢复被删的旧内置
+    fresh = custom.list_strategies()
+    assert len(fresh) == 9
+    path = custom.strategies_path()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["version"] = 2
+    raw["strategies"] = [s for s in raw["strategies"] if s["id"] not in ("VolumeMainForceBullStrategy", "TripleVolumeStrategy")]
+    raw["strategies"].append(
+        {"id": "abcd1234", "name": "我的策略", "logic": "AND", "conditions": [{"type": "bullish", "not": False}], "enabled": True}
+    )
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    migrated = custom.list_strategies()
+    keys = [s["key"] for s in migrated]
+    assert "VolumeMainForceBullStrategy" in keys
+    assert "TripleVolumeStrategy" not in keys
+    assert "custom_abcd1234" in keys
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 3
+    # 再次读取不会重复添加
+    keys2 = [s["key"] for s in custom.list_strategies()]
+    assert keys2.count("VolumeMainForceBullStrategy") == 1
+
+
+def test_volume_mainforce_bull_strategy_eval(app_data, monkeypatch):
+    import sqlite3
+
+    import pandas as pd
+
+    from sequoia_x.app import fundflow
+
+    db = app_data / "sequoia_v2.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute(
+            "CREATE TABLE stock_daily (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, date TEXT, "
+            "open REAL, high REAL, low REAL, close REAL, volume REAL, turnover REAL, UNIQUE(symbol,date))"
+        )
+        dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(end="2026-12-30", periods=70)]
+        closes = [10.0 + i * 0.05 for i in range(69)]
+        last = closes[-1] * 1.05
+        for i, day in enumerate(dates):
+            c = last if i == 69 else closes[i]
+            vol = 4000.0 if i == 69 else 1000.0
+            conn.execute(
+                "INSERT INTO stock_daily (symbol,date,open,high,low,close,volume,turnover) VALUES (?,?,?,?,?,?,?,?)",
+                ("000001", day, c, c * 1.01, c * 0.99, c, vol, c * vol),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    d = custom.get_strategy("VolumeMainForceBullStrategy")
+    assert d and d["builtin"] is True
+    summary = d["summary"]
+    assert "量比（较昨日） >= 3倍" in summary and "近5日主力净流入 > 0亿元" in summary
+    assert "均线多头排列（MA5>MA10>MA20>MA60）" in summary
+
+    monkeypatch.setattr(
+        fundflow, "fetch_main_net_flow", lambda force=False: {"000001": {"today": 0.1, "d5": 1.25, "d10": 0.3}}
+    )
+    ok = custom.evaluate_strategies([d], db_path=str(db))
+    assert ok["results"]["VolumeMainForceBullStrategy"]["symbols"] == ["000001"]
+    assert ok["results"]["VolumeMainForceBullStrategy"]["error"] == ""
+
+    monkeypatch.setattr(
+        fundflow, "fetch_main_net_flow", lambda force=False: {"000001": {"today": 0.1, "d5": -0.2, "d10": -0.5}}
+    )
+    bad = custom.evaluate_strategies([d], db_path=str(db))
+    assert bad["results"]["VolumeMainForceBullStrategy"]["symbols"] == []
+
+    def boom(force=False):
+        raise RuntimeError("网络不可用")
+
+    monkeypatch.setattr(fundflow, "fetch_main_net_flow", boom)
+    err = custom.evaluate_strategies([d], db_path=str(db))
+    res = err["results"]["VolumeMainForceBullStrategy"]
+    assert res["symbols"] == []
+    assert "主力资金数据获取失败" in res["error"]
+
+
+def test_stock_detail_minute_and_events(app_data, monkeypatch):
+    """个股详情：腾讯分时解析 + 本地日 K 拼接 + 统一 B/S 事件（不访问网络）。"""
+    import sqlite3
+
+    import pandas as pd
+
+    from sequoia_x.app import stock_detail
+
+    db = app_data / "sequoia_v2.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute(
+            "CREATE TABLE stock_daily (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, date TEXT, "
+            "open REAL, high REAL, low REAL, close REAL, volume REAL, turnover REAL, UNIQUE(symbol,date))"
+        )
+        dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(end="2026-12-29", periods=40)]
+        for i, day in enumerate(dates):
+            c = 10.0 + i * 0.05
+            conn.execute(
+                "INSERT INTO stock_daily (symbol,date,open,high,low,close,volume,turnover) VALUES (?,?,?,?,?,?,?,?)",
+                ("000001", day, c, c + 0.1, c - 0.1, c, 1000.0, 10000.0),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    fake = {
+        "symbol": "000001",
+        "name": "平安银行",
+        "date": "2026-12-30",
+        "price": 12.10,
+        "prev_close": 12.00,
+        "open": 12.01,
+        "high": 12.20,
+        "low": 11.98,
+        "change": 0.10,
+        "change_rate": 0.83,
+        "volume": 200000.0,
+        "amount": 2400000.0,
+        "time": "10:30:00",
+        "minutes": [
+            {"time": "09:30", "index": 0, "price": 12.01, "avg": 12.01, "vol": 50000.0, "cum_vol": 50000.0},
+            {"time": "09:31", "index": 1, "price": 12.05, "avg": 12.03, "vol": 50000.0, "cum_vol": 100000.0},
+            {"time": "09:32", "index": 2, "price": 12.10, "avg": 12.05, "vol": 50000.0, "cum_vol": 150000.0},
+        ],
+    }
+    monkeypatch.setattr(stock_detail, "_fetch_minute", lambda symbol: fake)
+    monkeypatch.setattr(stock_detail, "_CACHE", {})
+    res = stock_detail.get_stock_detail("000001", db_path=str(db))
+    assert res["symbol"] == "000001" and res["name"] == "平安银行"
+    assert res["date"] == "2026-12-30"
+    assert res["quote"]["change_rate"] == 0.83
+    assert len(res["minutes"]) == 3
+    assert len(res["daily"]) == 41 and res["daily"][-1].get("temp") is True
+    last = res["daily"][-1]
+    # 库内昨收 11.95（40 根最后一根），行情昨收 12.00 → 缩放比 11.95/12.00
+    assert abs(last["close"] - 12.10 * 11.95 / 12.00) < 0.02
+    assert "mid" in last and "b" in last and "s" in last
+    assert isinstance(res["events"], list)
+    assert res["session"]["trade_date"] == fake["date"] and "allowed" in res["session"]
+
+    monkeypatch.setattr(stock_detail, "_stock_names", lambda: {"000001": "平安银行", "000002": "万科A", "000003": "万科企业"})
+    assert stock_detail.resolve_symbol("sh000001") == ("000001", [])
+    assert stock_detail.resolve_symbol("平安银行") == ("000001", [])
+    assert stock_detail.resolve_symbol("万科A") == ("000002", [])
+    sym, sug = stock_detail.resolve_symbol("万科")
+    assert sym is None and {x["symbol"] for x in sug} == {"000002", "000003"}
+    with pytest.raises(stock_detail.StockLookupError):
+        stock_detail.resolve_symbol("完全不存在")
+
+
+def test_fundflow_parsing(monkeypatch):
+    from sequoia_x.app import fundflow
+
+    rows = [
+        {"f12": "000001", "f14": "平安银行", "f62": 123000000, "f164": -50000000, "f174": 200000000},
+        {"f12": "600000", "f14": "浦发银行", "f62": 3000000, "f164": 110000000, "f174": 0},
+    ]
+    rows += [{"f12": f"{900000 + i:06d}", "f14": "填充", "f62": 0, "f164": 0, "f174": 0} for i in range(98)]
+    rows += [{"f12": "301053", "f14": "远信工业", "f62": 0, "f164": 88000000, "f174": None}]
+    rows += [{"f12": f"{910000 + i:06d}", "f14": "填充", "f62": 0, "f164": 0, "f174": 0} for i in range(49)]
+
+    def fake_page(pn):
+        part = rows[(pn - 1) * 100: pn * 100]
+        return pn, part, len(rows)  # 共 150 条 → 2 页
+
+    monkeypatch.setattr(fundflow, "_page", fake_page)
+    fundflow.clear_cache()
+    monkeypatch.setattr(fundflow, "_CACHE", {"ts": 0.0, "data": {}})
+    data = fundflow.fetch_main_net_flow(force=True)
+    assert len(data) == 150
+    assert data["000001"] == {"name": "平安银行", "today": 1.23, "d5": -0.5, "d10": 2.0}
+    assert data["600000"]["d5"] == 1.1
+    assert data["301053"]["d10"] is None
+    # 缓存命中：不再调用 _page
+    monkeypatch.setattr(fundflow, "_page", lambda pn: (_ for _ in ()).throw(AssertionError("应使用缓存")))
+    assert fundflow.main_net_inflow_5d("600000") == 1.1
+    fundflow.clear_cache()

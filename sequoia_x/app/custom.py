@@ -290,6 +290,31 @@ CATALOG: list[dict[str, Any]] = [
         "params": [],
         "hint": "近 7 天存在定向增发公告（依赖公告数据源，离线时无法命中）",
     },
+    {
+        "type": "ma_bull_align",
+        "label": "均线多头排列（MA{p1}>MA{p2}>MA{p3}>MA{p4}）",
+        "group": "趋势均线",
+        "unit": "",
+        "kind": "pattern",
+        "params": [
+            {"key": "p1", "label": "短均线", "default": 5, "min": 2, "max": 120},
+            {"key": "p2", "label": "次短均线", "default": 10, "min": 3, "max": 150},
+            {"key": "p3", "label": "中均线", "default": 20, "min": 4, "max": 200},
+            {"key": "p4", "label": "长均线", "default": 60, "min": 5, "max": 250},
+        ],
+        "hint": " MA{p1} > MA{p2} > MA{p3} > MA{p4} 严格多头排列（收盘价均线）",
+    },
+    {
+        "type": "main_net_inflow",
+        "label": "近5日主力净流入",
+        "group": "资金流向",
+        "unit": "亿元",
+        "kind": "numeric",
+        "params": [],
+        "default_op": ">",
+        "default_value": 0,
+        "hint": "东方财富口径主力（超大单+大单）近5个交易日净流入合计；盘中为实时值，>0 表示近期主力净买入；依赖网络资金流数据，取不到时该条件不成立",
+    },
 ]
 CATALOG_MAP: dict[str, dict[str, Any]] = {c["type"]: c for c in CATALOG}
 
@@ -304,26 +329,48 @@ def strategies_path():
     return paths.data_dir() / "custom_strategies.json"
 
 
-def _read_store() -> tuple[list[Any], bool]:
+STORE_VERSION = 3
+
+
+def _read_store() -> tuple[list[Any], bool, int]:
     path = strategies_path()
     if not path.exists():
-        return [], False
+        return [], False, 0
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return [], False
+        return [], False, 0
     if isinstance(data, dict):
         items = data.get("strategies")
         seeded = bool(data.get("builtins_seeded"))
+        try:
+            version = int(data.get("version") or 1)
+        except (TypeError, ValueError):
+            version = 1
     else:
-        items, seeded = data, False
+        items, seeded, version = data, False, 1
     if not isinstance(items, list):
         items = []
-    return items, seeded
+    return items, seeded, version
+
+
+def _migrate_builtins(items: list[dict[str, Any]], version: int) -> list[dict[str, Any]]:
+    """旧策略库升级：只补新增的内置策略，不恢复用户已删除或修改过的旧内置策略。"""
+    out = list(items)
+    existing = {x["id"] for x in out}
+    if version < 3 and "VolumeMainForceBullStrategy" not in existing:
+        default = next(d for d in _builtin_defaults() if d["id"] == "VolumeMainForceBullStrategy")
+        idx = next((i for i, x in enumerate(out) if x["id"] == "TripleVolumeStrategy"), None)
+        if idx is not None:
+            out.insert(idx + 1, default)
+        else:
+            custom_idx = next((i for i, x in enumerate(out) if x["id"] not in BUILTIN_KEYS), len(out))
+            out.insert(custom_idx, default)
+    return out
 
 
 def _load_raw() -> list[dict[str, Any]]:
-    raw_items, seeded = _read_store()
+    raw_items, seeded, version = _read_store()
     out: list[dict[str, Any]] = []
     for item in raw_items:
         if not isinstance(item, dict):
@@ -333,8 +380,11 @@ def _load_raw() -> list[dict[str, Any]]:
         except Exception:
             continue
     if not seeded:
-        # 首次运行 / 旧版本升级：把 8 个内置策略写入同一份策略库，之后与自定义策略一样可增删改查
+        # 首次运行：把 9 个内置策略写入同一份策略库，之后与自定义策略一样可增删改查
         out = _seed_builtins(out)
+        _save_all(out)
+    elif version < STORE_VERSION:
+        out = _migrate_builtins(out, version)
         _save_all(out)
     return out
 
@@ -343,7 +393,7 @@ def _save_all(items: list[dict[str, Any]]) -> None:
     path = strategies_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "version": 2,
+        "version": STORE_VERSION,
         "builtins_seeded": True,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "strategies": items,
@@ -446,6 +496,8 @@ def _normalize_condition(raw: Any, idx: int) -> dict[str, Any]:
     # 交叉参数校验
     if ctype in ("ma_spread", "ma_golden_cross") and out["short"] >= out["long"]:
         raise ValueError(f"第 {idx} 个条件的短均线必须小于长均线")
+    if ctype == "ma_bull_align" and not (out["p1"] < out["p2"] < out["p3"] < out["p4"]):
+        raise ValueError(f"第 {idx} 个条件的均线周期需从小到大递增")
     if meta["kind"] == "numeric":
         op = str(raw.get("op") or meta["default_op"]).strip()
         if op not in _OP_MAP:
@@ -599,6 +651,22 @@ _BUILTIN_DEFS: list[dict[str, Any]] = [
         },
     },
     {
+        "key": "VolumeMainForceBullStrategy",
+        "label": "倍量主力多头",
+        "short_reason": "3倍量+主力净流入+多头排列",
+        "reason": "今日成交量达昨日3倍；近5日主力净流入合计大于0；MA5>MA10>MA20>MA60；当日涨幅在0%~10%之间",
+        "template": {
+            "logic": "AND",
+            "conditions": [
+                {"type": "volume_ratio", "op": ">=", "value": 3, "not": False},
+                {"type": "main_net_inflow", "op": ">", "value": 0, "not": False},
+                {"type": "ma_bull_align", "p1": 5, "p2": 10, "p3": 20, "p4": 60, "not": False},
+                {"type": "pct_change", "days": 1, "op": ">", "value": 0, "not": False},
+                {"type": "pct_change", "days": 1, "op": "<", "value": 10, "not": False},
+            ],
+        },
+    },
+    {
         "key": "PrivatePlacementStrategy",
         "label": "定增公告",
         "short_reason": "近期定增",
@@ -616,7 +684,7 @@ BUILTIN_KEYS: tuple[str, ...] = tuple(item["key"] for item in _BUILTIN_DEFS)
 
 
 def _builtin_defaults() -> list[dict[str, Any]]:
-    """构造 8 个内置策略的默认策略记录（不改动已保存的自定义策略）。"""
+    """构造 9 个内置策略的默认策略记录（不改动已保存的自定义策略）。"""
     out: list[dict[str, Any]] = []
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     for item in _BUILTIN_DEFS:
@@ -645,7 +713,7 @@ def _seed_builtins(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def restore_builtins() -> dict[str, Any]:
-    """把 8 个内置策略重置为默认条件；自定义策略保留。"""
+    """把 9 个内置策略重置为默认条件；自定义策略保留。"""
     items = _load_raw()
     custom = [x for x in items if x["id"] not in BUILTIN_KEYS]
     defaults = _builtin_defaults()
@@ -838,6 +906,10 @@ def _bars_needed(cond: dict[str, Any]) -> int:
         return _param(cond, "period") + 1
     if t == "private_placement":
         return 1
+    if t == "ma_bull_align":
+        return max(_param(cond, "p1"), _param(cond, "p2"), _param(cond, "p3"), _param(cond, "p4"))
+    if t == "main_net_inflow":
+        return 1
     return 2
 
 
@@ -915,6 +987,9 @@ def _indicator(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt, ctx: dict[
         lo = float(np.min(l[-period:]))
         hi = float(np.max(h[-period:]))
         return (hi - lo) / lo * 100.0 if lo > 0 else None
+    if t == "main_net_inflow":
+        val = ((ctx or {}).get("main_net") or {}).get(symbol)
+        return None if val is None else float(val)
     return None
 
 
@@ -956,6 +1031,10 @@ def _pattern(cond: dict[str, Any], symbol: str, o, h, l, c, v, amt, ctx: dict[st
         cur_s = float(np.mean(c[-s:]))
         cur_l = float(np.mean(c[-lg:]))
         return prev_s < prev_l and cur_s > cur_l
+    if t == "ma_bull_align":
+        periods = [_param(cond, k) for k in ("p1", "p2", "p3", "p4")]
+        mas = [float(np.mean(c[-p:])) for p in periods]
+        return mas[0] > mas[1] > mas[2] > mas[3]
     return None
 
 
@@ -1048,7 +1127,25 @@ def evaluate_strategies(
 
     # 横截面指标 / 事件类指标的前置数据：一次性算好供所有策略共用
     all_conds = [c for d in definitions for c in d.get("conditions", [])]
-    ctx: dict[str, Any] = {"rps": {}, "pp_symbols": set()}
+    ctx: dict[str, Any] = {"rps": {}, "pp_symbols": set(), "main_net": {}}
+    fund_error = ""
+    fund_keys = {
+        strategy_key(d["id"])
+        for d in definitions
+        if any(c.get("type") == "main_net_inflow" for c in d.get("conditions", []))
+    }
+    if fund_keys:
+        try:
+            from sequoia_x.app import fundflow
+
+            flow_map = fundflow.fetch_main_net_flow()
+            ctx["main_net"] = {
+                k: v.get("d5") for k, v in flow_map.items() if v.get("d5") is not None
+            }
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)
+            fund_error = msg if msg.startswith("主力资金") else f"主力资金数据获取失败：{msg}"
+            ctx["main_net"] = {}
     rps_periods = sorted({int(c.get("period", 120)) for c in all_conds if c.get("type") == "rps"})
     if rps_periods:
         max_period = max(rps_periods)
@@ -1110,9 +1207,9 @@ def evaluate_strategies(
 
     for key, d, logic, conds, _ in defs:
         results[key] = {
-            "symbols": matched[key],
+            "symbols": [] if (key in fund_keys and fund_error) else matched[key],
             "elapsed": round(timers.get(key, 0.0), 2),
-            "error": "",
+            "error": fund_error if key in fund_keys else "",
         }
     return {
         "latest_date": latest,

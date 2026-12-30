@@ -90,7 +90,7 @@ def test_run_records_and_detail(app_data, monkeypatch):
     assert detail["pushed"] is True
     assert detail["push_cards"] == 2
     assert detail["overlap_count"] == 1
-    assert len(detail["strategies"]) == 8
+    assert len(detail["strategies"]) == 9
     # 多策略共振排最前
     assert detail["stocks"][0]["symbol"] == "000002"
     assert detail["stocks"][0]["strategies"] == ["MaVolumeStrategy", "TripleVolumeStrategy"]

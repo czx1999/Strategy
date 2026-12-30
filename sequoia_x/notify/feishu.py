@@ -28,6 +28,7 @@ class FeishuNotifier:
         "RpsBreakoutStrategy": "120日涨幅位于全市场前10%；收盘距120日高点不超过10%",
         "PrivatePlacementStrategy": "近期存在定增公告",
         "TripleVolumeStrategy": "今日成交量达昨日3倍；收阳且收盘高于昨收",
+        "VolumeMainForceBullStrategy": "今日成交量达昨日3倍；近5日主力净流入合计大于0；MA5>MA10>MA20>MA60；当日涨幅在0%~10%之间",
     }
 
     _STRATEGY_SHORT_REASONS = {
@@ -39,6 +40,7 @@ class FeishuNotifier:
         "RpsBreakoutStrategy": "120日强势+接近前高",
         "PrivatePlacementStrategy": "近期定增",
         "TripleVolumeStrategy": "三倍量+收阳上涨",
+        "VolumeMainForceBullStrategy": "3倍量+主力净流入+多头排列",
     }
 
     _STRATEGY_LABELS = {
@@ -50,6 +52,7 @@ class FeishuNotifier:
         "RpsBreakoutStrategy": "RPS突破",
         "PrivatePlacementStrategy": "定增公告",
         "TripleVolumeStrategy": "三倍量",
+        "VolumeMainForceBullStrategy": "倍量主力多头",
     }
 
     def __init__(self, settings: Settings) -> None:

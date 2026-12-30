@@ -15,7 +15,7 @@ import time
 from datetime import datetime, time as dtime
 from typing import Any, Callable
 
-from sequoia_x.app import custom, paths, updater
+from sequoia_x.app import bs_points, custom, paths, updater
 
 Emit = Callable[..., None]
 Progress = Callable[[int, str], None]
@@ -265,6 +265,18 @@ def run_intraday(
         )
     stocks.sort(key=lambda x: (-len(x["strategies"]), x["symbol"]))
 
+    bs_map = bs_points.compute_bs_points(
+        [s["symbol"] for s in stocks],
+        db_path=db,
+        extra_rows=extra_rows,
+        latest_date=target,
+    )
+    for s in stocks:
+        s["bs"] = bs_map.get(s["symbol"]) or bs_points.empty_signal()
+    bs_b = sum(1 for s in stocks if s["bs"]["b"])
+    bs_s = sum(1 for s in stocks if s["bs"]["s"])
+    emit(f"B/S 点标注完成：B 点 {bs_b} 只，S 点 {bs_s} 只", "info")
+
     duration = round(time.time() - t0, 1)
     notice = (
         "本结果为盘中临时预选：以实时快照作为当日临时 K 线计算，成交量 / 成交额仅为盘中累计值，"
@@ -291,6 +303,9 @@ def run_intraday(
         "overlap_count": sum(1 for s in stocks if len(s["strategies"]) >= 2),
         "strategies": strategy_rows,
         "stocks": stocks,
+        "bs_b_count": bs_b,
+        "bs_s_count": bs_s,
+        "bs_legend": "统一规则：B = 公式① BOLLB上穿WIDTH 或 公式④ BUY1/BUY2；S = 公式① 从上轨外回落带内 或 公式④ 跌破上轨 / 跌破中轨 MA20",
         "notice": notice,
         "is_intraday": True,
     }

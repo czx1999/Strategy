@@ -34,8 +34,9 @@ STRATEGY_ORDER = [
     "LimitUpShakeoutStrategy",
     "UptrendLimitDownStrategy",
     "RpsBreakoutStrategy",
-    "PrivatePlacementStrategy",
     "TripleVolumeStrategy",
+    "VolumeMainForceBullStrategy",
+    "PrivatePlacementStrategy",
 ]
 
 STRATEGY_CLASSES: dict[str, type[BaseStrategy]] = {
@@ -62,6 +63,7 @@ FALLBACK_LABELS = {
     "RpsBreakoutStrategy": "RPS突破",
     "PrivatePlacementStrategy": "定增公告",
     "TripleVolumeStrategy": "三倍量",
+    "VolumeMainForceBullStrategy": "倍量主力多头",
 }
 
 
@@ -181,7 +183,7 @@ def run_selection(
     progress: Progress | None = None,
     push: bool = False,
 ) -> dict[str, Any]:
-    """运行全部 8 个策略，保存运行记录，可选推送飞书。"""
+    """运行全部 9 个策略，保存运行记录，可选推送飞书。"""
     emit = emit or _noop
     progress = progress or _noop
 
@@ -339,7 +341,7 @@ def build_run_detail(run_id: int) -> dict[str, Any]:
                 }
             )
     else:
-        # 旧版本历史记录没有保存策略清单，按原 8 个内置策略顺序展示
+        # 旧版本历史记录没有保存策略清单，按内置策略顺序展示
         for key in STRATEGY_ORDER:
             cnt = int(counts_all.get(key, len(counts.get(key, []))))
             label, reason, short_reason = _row_meta(key)

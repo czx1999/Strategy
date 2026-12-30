@@ -13,6 +13,7 @@ const ICONS = {
   lhb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h15M15.5 5L19 8.5 15.5 12"/><path d="M20 15.5H5M8.5 12L5 15.5 8.5 19"/></svg>',
   custom: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
   intraday: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5L4.5 13.5H11l-1 8 8.5-11H12l1-8z"/></svg>',
+  stock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5h17M4.5 16l4.2-4.5 3.3 2.6 4-5.6 3.5 2.3"/><path d="M19.5 6.5v4.3h-4.3"/></svg>',
   info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.4v.2"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-1.8 6.4"/><path d="M20 4.5V11h-6.5"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8l12.5 7.2L7 19.2z"/></svg>',
@@ -31,6 +32,7 @@ const PAGE_META = {
   overview: ['概览', '数据状态与今日工作台'],
   selection: ['选股结果', '查看命中股票、入选原因与雪球链接'],
   intraday: ['盘中预选', '盘中实时快照预选 · 收盘前参考，不写入历史'],
+  stock: ['个股走势', '实时分时走势 · 统一 B/S 触发点 · 日 K 线与触发记录'],
   lhb: ['龙虎榜', '每日交易公开信息 · 买入前五 / 卖出前五席位'],
   custom: ['我的策略', '自由组合条件 · 保存后随时调整 · 支持导入导出'],
   history: ['历史记录', '每次选股运行的时间与结果存档'],
@@ -47,6 +49,7 @@ const INTRADAY_AUTO_OPTIONS = [
   { sec: 120, label: '每 2 分钟' },
 ];
 const INTRADAY_AUTO_KEY = 'seq_intraday_auto';
+const STOCK_REFRESH_MS = 10000;
 function initialIntradayAutoSec() {
   try {
     const raw = localStorage.getItem(INTRADAY_AUTO_KEY);
@@ -88,6 +91,16 @@ const state = {
   intradayAutoError: '',
   intradayNewSymbols: null,
   intradayPrevSyms: null,
+  stockSymbol: '',
+  stockData: null,
+  stockError: '',
+  stockSuggestions: [],
+  stockLoading: false,
+  stockKRange: 60,
+  stockTick: null,
+  stockNextAt: 0,
+  stockFetching: false,
+  stockReqSeq: 0,
   customCatalog: [],
   customList: [],
   customDraft: null,
@@ -512,6 +525,7 @@ async function navigate(page, skipLoad) {
   const token = (state.navToken = (state.navToken || 0) + 1);
   state.page = page;
   if (page !== 'intraday') stopIntradayAuto();
+  if (page !== 'stock') stopStockAuto();
   $$('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.page === page));
   const meta = PAGE_META[page] || ['', ''];
   $('#pageTitle').textContent = meta[0];
@@ -533,6 +547,9 @@ async function navigate(page, skipLoad) {
     if (state.navToken !== token) return;
   } else if (page === 'intraday') {
     await enterIntraday();
+    if (state.navToken !== token) return;
+  } else if (page === 'stock') {
+    await enterStock();
     if (state.navToken !== token) return;
   } else if (page === 'lhb') {
     await enterLhb();
@@ -1111,8 +1128,9 @@ function renderIntraday() {
       `<div class="chip ${state.intradayFilter === 'all' ? 'active' : ''}" data-action="intraday-filter" data-key="all">全部 <span class="cnt">${d.unique_count}</span></div>`,
       `<div class="chip chip-overlap ${state.intradayFilter === OVERLAP_KEY ? 'active' : ''}" data-action="intraday-filter" data-key="${OVERLAP_KEY}" title="同时命中 2 个及以上策略的股票">
         <span class="chip-ico">${ICONS.target}</span>多策略共振 <span class="cnt">${fmtInt(d.overlap_count || 0)}</span></div>`,
-    ].concat(strats.map((s) => `<div class="chip ${state.intradayFilter === s.key ? 'active' : ''}" data-action="intraday-filter" data-key="${esc(s.key)}">
+    ].concat(strats.map((s) => `<div class="chip ${state.intradayFilter === s.key ? 'active' : ''}" data-action="intraday-filter" data-key="${esc(s.key)}" title="${esc(s.error || '')}">
         <span class="cdot dot-${strategyColorClass(s.key)}"></span>${esc(s.label)} <span class="cnt">${s.count}</span></div>`)).join('');
+    const stratErrors = strats.filter((s) => s.error);
 
     const isOverlap = state.intradayFilter === OVERLAP_KEY;
     const filtered = (d.stocks || []).filter((s) => {
@@ -1129,6 +1147,9 @@ function renderIntraday() {
       const resTag = resonance
         ? `<span class="tag tag-overlap" title="同时命中 ${n} 个策略"><span class="tag-ico">${ICONS.target}</span>共振 ×${n}</span>`
         : '';
+      const bs = s.bs || {};
+      const bsTags = (bs.b ? `<span class="bs-tag bs-b" title="买点：${esc(bs.b_reason || '')}">B</span>` : '')
+        + (bs.s ? `<span class="bs-tag bs-s" title="卖点：${esc(bs.s_reason || '')}">S</span>` : '');
       const tags = s.strategies.map((k) => `<span class="tag ${strategyColorClass(k)}">${esc((metaMap[k] || {}).label || labelOfStrategy(k))}</span>`).join('');
       const reasons = s.strategies.map((k) => {
         const m = metaMap[k] || strategyMeta(k);
@@ -1137,13 +1158,14 @@ function renderIntraday() {
       const price = s.price != null ? Number(s.price).toFixed(2) : '—';
       const chg = s.change_rate != null ? fmtPctNum(s.change_rate) : '—';
       return `<tr class="${resonance ? 'resonance-row' : ''}${isNew ? ' new-row' : ''}">
-        <td><span class="code-cell">${esc(s.symbol)}</span>${isNew ? '<span class="tag tag-new" title="本次刷新新命中">新</span>' : ''}</td>
-        <td><span class="name-cell">${esc(s.name || '—')}</span></td>
-        <td>${resTag}${tags}</td>
+        <td><span class="code-cell stock-jump" data-action="open-stock" data-symbol="${esc(s.symbol)}" title="点击查看实时走势与 B/S 点">${esc(s.symbol)}</span>${isNew ? '<span class="tag tag-new" title="本次刷新新命中">新</span>' : ''}</td>
+        <td><span class="name-cell stock-jump" data-action="open-stock" data-symbol="${esc(s.symbol)}" title="点击查看实时走势与 B/S 点">${esc(s.name || '—')}</span></td>
+        <td>${resTag}${bsTags}${tags}</td>
         <td class="reason-cell">${reasons}</td>
         <td class="num" style="font-weight:650">${esc(price)}</td>
         <td class="chg ${signClass(s.change_rate)}">${esc(chg)}</td>
         <td><div class="row-links">
+          <button class="xq-link stock-btn" data-action="open-stock" data-symbol="${esc(s.symbol)}" title="查看实时分时走势与 B/S 触发点">走势</button>
           <a href="#" class="xq-link" data-action="open-xq" data-url="${esc(s.xueqiu)}">雪球 ${ICONS.external}</a>
           <button class="xq-link lhb-link" data-action="goto-lhb" data-code="${esc(s.symbol)}" title="查看该股近期龙虎榜买卖席位">席位</button>
         </div></td>
@@ -1162,6 +1184,8 @@ function renderIntraday() {
         </div>
       </div>
       <div class="intra-banner">${ICONS.info}<span>${esc(d.notice || '')}</span></div>
+      ${d.bs_legend ? `<div class="bs-legend"><span class="bs-tag bs-b">B</span><span class="bs-tag bs-s">S</span><span>${esc(d.bs_legend)}</span></div>` : ''}
+      ${stratErrors.length ? `<div class="intra-banner" style="margin-top:8px">${ICONS.info}<span>部分策略数据源异常，本次未产生结果：${stratErrors.map((s) => `<b>${esc(s.label)}</b>（${esc(s.error)}）`).join('；')}</span></div>` : ''}
       <div class="kpi-row">
         <div class="kpi"><div class="kpi-label">策略命中总数</div><div class="kpi-val">${fmtInt(d.total_matches)}<small>条</small></div></div>
         <div class="kpi"><div class="kpi-label">去重股票数</div><div class="kpi-val">${fmtInt(d.unique_count)}<small>只</small></div></div>
@@ -1181,7 +1205,7 @@ function renderIntraday() {
           </div>
           <div class="table-wrap">
             <table class="data">
-              <thead><tr><th style="width:86px">代码</th><th style="width:104px">名称</th><th style="width:210px">命中策略</th><th>入选原因</th><th style="width:82px" class="r">现价</th><th style="width:86px" class="r">涨跌幅</th><th style="width:130px">行情 / 席位</th></tr></thead>
+              <thead><tr><th style="width:86px">代码</th><th style="width:104px">名称</th><th style="width:250px">命中策略 / B·S点</th><th>入选原因</th><th style="width:82px" class="r">现价</th><th style="width:86px" class="r">涨跌幅</th><th style="width:172px">走势 / 行情 / 席位</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>
@@ -1196,6 +1220,393 @@ function renderIntraday() {
     ${bodyHtml}
   </div>`;
   updateIntradayAutoUI();
+}
+
+// ── 个股走势页 ──
+function fmtStockVol(v) {
+  const n = Number(v || 0);
+  if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿股';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + '万手';
+  return (n / 1e4).toFixed(1) + '万股';
+}
+function fmtStockAmt(v) {
+  const n = Number(v || 0);
+  if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+  if (n >= 1e4) return (n / 1e4).toFixed(0) + '万';
+  return n.toFixed(0);
+}
+function stopStockAuto() {
+  if (state.stockTick) { clearInterval(state.stockTick); state.stockTick = null; }
+  state.stockNextAt = 0;
+}
+function ensureStockTicker() {
+  if (state.stockTick) return;
+  state.stockTick = setInterval(stockAutoTick, 1000);
+}
+function stockAutoStatusText() {
+  const d = state.stockData;
+  if (!d) return { text: '', cls: '' };
+  const sess = d.session || {};
+  if (state.stockFetching) return { text: '正在刷新…', cls: 'wait' };
+  if (!sess.allowed) return { text: '非交易时段 · 自动刷新已暂停', cls: 'paused' };
+  if (document.hidden) return { text: '页面在后台，自动刷新暂停', cls: 'paused' };
+  if (!state.stockNextAt) return { text: '等待安排下一次刷新…', cls: '' };
+  const left = Math.max(0, Math.ceil((state.stockNextAt - Date.now()) / 1000));
+  return { text: '约 ' + left + ' 秒后自动刷新', cls: '' };
+}
+function updateStockAutoUI() {
+  const el = document.getElementById('stockAutoStatus');
+  if (el) {
+    const st = stockAutoStatusText();
+    el.textContent = st.text;
+    el.className = 'intra-auto-status' + (st.cls ? ' ' + st.cls : '');
+  }
+  const rd = document.getElementById('stockUpdatedAt');
+  if (rd && state.stockData) {
+    rd.textContent = '更新于 ' + ((state.stockData.quote && state.stockData.quote.time) || '') + ' · 拉取 ' + (state.stockData.updated_at || '');
+  }
+}
+async function stockAutoTick() {
+  if (state.page !== 'stock') { stopStockAuto(); return; }
+  updateStockAutoUI();
+  const d = state.stockData;
+  if (!d || !state.stockSymbol) { state.stockNextAt = 0; return; }
+  const sess = d.session || {};
+  if (!sess.allowed) { state.stockNextAt = 0; return; }
+  if (document.hidden) return;
+  if (!state.stockNextAt) { state.stockNextAt = Date.now() + STOCK_REFRESH_MS; return; }
+  if (Date.now() < state.stockNextAt || state.stockFetching) return;
+  await loadStockDetail(state.stockSymbol, { silent: true });
+}
+async function fetchStockDetail(q) {
+  const res = await fetch('/api/stock/detail?q=' + encodeURIComponent(q), { headers: { 'Content-Type': 'application/json' } });
+  let data = {};
+  try { data = await res.json(); } catch (e) { data = { error: '响应解析失败' }; }
+  if (!res.ok) {
+    const err = new Error(data.error || ('HTTP ' + res.status));
+    err.suggestions = data.suggestions || [];
+    throw err;
+  }
+  return data;
+}
+async function loadStockDetail(q, opts) {
+  opts = opts || {};
+  const seq = ++state.stockReqSeq;
+  state.stockFetching = true;
+  if (!opts.silent) {
+    state.stockLoading = true;
+    state.stockError = '';
+    state.stockSuggestions = [];
+    if (state.page === 'stock') renderStock();
+  } else {
+    updateStockAutoUI();
+  }
+  try {
+    const d = await fetchStockDetail(q);
+    if (seq !== state.stockReqSeq) return;
+    state.stockData = d;
+    state.stockSymbol = d.symbol;
+    state.stockError = '';
+    state.stockSuggestions = [];
+    state.stockLoading = false;
+    state.stockFetching = false;
+    state.stockNextAt = (d.session && d.session.allowed) ? Date.now() + STOCK_REFRESH_MS : 0;
+    if (state.page === 'stock') {
+      renderStock();
+      ensureStockTicker();
+      updateStockAutoUI();
+    }
+  } catch (e) {
+    if (seq !== state.stockReqSeq) return;
+    state.stockLoading = false;
+    state.stockFetching = false;
+    if (opts.silent && state.stockData) {
+      state.stockNextAt = Date.now() + STOCK_REFRESH_MS;
+      updateStockAutoUI();
+      return;
+    }
+    state.stockData = null;
+    state.stockSymbol = '';
+    state.stockError = e.message || '查询失败';
+    state.stockSuggestions = e.suggestions || [];
+    state.stockNextAt = 0;
+    if (state.page === 'stock') renderStock();
+  }
+}
+async function enterStock() {
+  state.stockError = '';
+  state.stockSuggestions = [];
+  if (!state.stockSymbol) {
+    stopStockAuto();
+    state.stockData = null;
+    renderStock();
+    return;
+  }
+  const had = !!(state.stockData && state.stockData.symbol === state.stockSymbol);
+  renderStock();
+  ensureStockTicker();
+  await loadStockDetail(state.stockSymbol, { silent: had });
+  if (state.page === 'stock') updateStockAutoUI();
+}
+function stockQuickChips() {
+  const out = [];
+  const seen = {};
+  const add = (sym, name) => {
+    if (!sym || seen[sym] || out.length >= 8) return;
+    seen[sym] = 1;
+    out.push({ sym: sym, name: name || '' });
+  };
+  if (state.intraday && state.intraday.stocks) {
+    state.intraday.stocks.slice(0, 6).forEach((s) => add(s.symbol, s.name));
+  }
+  [['301053', '远信工业'], ['688489', '三未信安'], ['000573', '粤宏远Ａ']].forEach((x) => add(x[0], x[1]));
+  return out.map((x) => `<button class="chip stock-chip" data-action="open-stock" data-symbol="${esc(x.sym)}">${esc(x.sym)}${x.name ? ' ' + esc(x.name) : ''}</button>`).join('');
+}
+function renderStock() {
+  const view = $('#view');
+  if (!view) return;
+  const d = state.stockData;
+  const sym = state.stockSymbol || (d && d.symbol) || '';
+  const top = `<div class="ops">
+      <div class="ops-left">
+        <div class="ops-title">个股走势</div>
+        <div class="ops-desc">搜索任意 A 股查看实时分时走势与统一 B/S 触发点（四套通达信公式合并判断，触发后保留在对应价位）；日 K 线同步标注历史 B/S 点，仅作信号提示。</div>
+      </div>
+      <div class="ops-actions">
+        <button class="btn btn-secondary btn-sm" data-action="stock-refresh" ${d ? '' : 'disabled'}>${ICONS.refresh}刷新</button>
+        <span id="stockAutoStatus" class="intra-auto-status"></span>
+      </div>
+    </div>`;
+  const searchCard = `<div class="card stock-search-card">
+      <div class="stock-search-row">
+        <div class="search-wrap stock-search-wrap">${ICONS.search}<input class="search" id="stockSearch" placeholder="输入代码或名称，如 301053 或 远信工业" value="${esc(sym)}" autocomplete="off" /></div>
+        <button class="btn btn-primary btn-sm" data-action="stock-search">查询</button>
+      </div>
+      <div class="chips stock-chips"><span class="sub">快速查看：</span>${stockQuickChips()}</div>
+    </div>`;
+  let body = '';
+  if (state.stockLoading && !d) {
+    body = `<div class="card loading-box"><div class="spinner dark"></div><div>加载个股走势…</div></div>`;
+  } else if (state.stockError) {
+    const sug = (state.stockSuggestions || []).map((x) => `<button class="chip stock-chip" data-action="open-stock" data-symbol="${esc(x.symbol)}">${esc(x.symbol)} ${esc(x.name)}</button>`).join('');
+    body = `<div class="card"><div class="empty-state" style="padding:30px 10px"><div class="big">${esc(state.stockError)}</div><div>${state.stockSuggestions && state.stockSuggestions.length ? '请选择匹配的股票：' : '请输入 6 位股票代码或名称关键字后点击查询。'}</div>${sug ? `<div class="chips" style="justify-content:center;margin-top:12px">${sug}</div>` : ''}</div></div>`;
+  } else if (!d) {
+    body = `<div class="card empty-state">
+      <div class="big">输入股票代码或名称开始查询</div>
+      <div>可查看实时分时走势、当日 B/S 触发点、日 K 线与最近 B/S 信号；交易时段每 10 秒自动刷新，非交易时段展示最近一个交易日。</div>
+      <div class="hint" style="max-width:680px;margin:12px auto 0;line-height:1.8">也可以从「盘中预选」结果里点击股票代码、名称或「走势」按钮直接进入；B/S 点为四套通达信公式合并后的统一信号，仅作提示，不构成买卖建议。</div>
+    </div>`;
+  } else {
+    body = stockDetailHTML(d);
+  }
+  view.innerHTML = `<div class="inner">${top}${searchCard}${body}</div>`;
+  updateStockAutoUI();
+  if (d) {
+    drawStockMinute(d);
+    drawStockDaily(d);
+  }
+}
+function stockDetailHTML(d) {
+  const q = d.quote || {};
+  const cls = signClass(q.change_rate);
+  const evs = d.events || [];
+  const evChips = evs.length
+    ? evs.map((e) => `<span class="bs-tag ${e.type === 'B' ? 'bs-b' : 'bs-s'}" title="${esc(e.reason || '')}">${e.type} ${esc(e.time)} @${Number(e.price).toFixed(2)}</span>`).join('')
+    : `<span class="stock-none">今日暂无 B/S 触发</span>`;
+  const metrics = [
+    ['今开', Number(q.open).toFixed(2)],
+    ['最高', Number(q.high).toFixed(2)],
+    ['最低', Number(q.low).toFixed(2)],
+    ['昨收', Number(q.prev_close).toFixed(2)],
+    ['成交量', fmtStockVol(q.volume)],
+    ['成交额', fmtStockAmt(q.amount)],
+  ].map((x) => `<div class="stock-metric"><span class="sub">${x[0]}</span><b>${x[1]}</b></div>`).join('');
+  const rows = evs.map((e) => `<tr>
+      <td class="mono">${esc(e.time)}</td>
+      <td><span class="bs-tag ${e.type === 'B' ? 'bs-b' : 'bs-s'}" style="margin-right:0">${e.type}</span></td>
+      <td class="num" style="font-weight:650">${Number(e.price).toFixed(2)}</td>
+      <td class="reason-cell">${esc(e.reason || (e.rules || []).join('；'))}</td>
+    </tr>`).join('');
+  const eventTable = rows
+    ? `<div class="table-wrap"><table class="data"><thead><tr><th style="width:70px">时间</th><th style="width:64px">信号</th><th style="width:88px" class="r">触发价</th><th>命中的公式与条件</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<div class="empty-state" style="padding:22px 10px"><div class="big">今日暂无 B/S 触发</div><div>B/S 由四套公式合并判断，触发后会在分时走势线对应价位标出并保留。</div></div>`;
+  const srange = state.stockKRange === 120 ? 120 : 60;
+  return `<div class="card stock-head-card">
+      <div class="stock-head">
+        <div class="stock-head-main">
+          <div class="stock-title-line"><span class="stock-name">${esc(d.name || '')}</span><span class="stock-code">${esc(d.symbol)}</span><span class="pill ${(d.session && d.session.allowed) ? 'amber' : ''}">${esc((d.session && d.session.phase) || '—')}</span><span class="sub">${esc(d.date || '')}</span></div>
+          <div class="stock-price-line"><span class="stock-price ${cls}">${Number(q.price).toFixed(2)}</span><span class="stock-chg ${cls}">${q.change >= 0 ? '+' : ''}${Number(q.change).toFixed(2)} ${Number(q.change_rate) >= 0 ? '+' : ''}${Number(q.change_rate).toFixed(2)}%</span><span class="sub" id="stockUpdatedAt">更新于 ${esc(q.time || '')} · 拉取 ${esc(d.updated_at || '')}</span></div>
+          <div class="stock-events-line"><span class="sub">今日 B/S：</span>${evChips}</div>
+        </div>
+        <div class="stock-metrics">${metrics}</div>
+      </div>
+    </div>
+    <div class="card stock-chart-card">
+      <div class="card-head" style="padding-bottom:4px"><div class="card-title">分时走势 <span class="sub">实时分时 · 蓝线分时价 / 黄线均价 / 虚线昨收 · 红涨绿跌</span></div><span class="sub" id="stockMinuteRead">移动鼠标查看某一分钟</span></div>
+      <div class="card-body"><svg id="stockMinuteSvg" class="stock-svg" viewBox="0 0 720 300" role="img" aria-label="分时走势与 B/S 触发点"></svg></div>
+    </div>
+    <div class="card stock-chart-card">
+      <div class="card-head" style="padding-bottom:4px">
+        <div class="card-title">日 K 线 · BOLL(20,2) 与统一 B/S 点 <span class="sub">后复权 · 今日为实时临时 K 线</span></div>
+        <div class="chips" style="margin:0">${[60, 120].map((r) => `<button class="chip ${srange === r ? 'active' : ''}" data-action="stock-range" data-range="${r}">近${r}日</button>`).join('')}</div>
+      </div>
+      <div class="card-body"><svg id="stockDailySvg" class="stock-svg" viewBox="0 0 720 340" role="img" aria-label="日 K 线与 B/S 点"></svg></div>
+    </div>
+    <div class="card">
+      <div class="card-head" style="padding-bottom:4px"><div class="card-title">今日 B/S 触发记录 <span class="sub">共 ${evs.length} 次 · 触发后保留在分时走势对应价位</span></div></div>
+      <div class="card-body">${eventTable}<div class="bs-legend" style="padding-top:8px"><span class="bs-tag bs-b">B</span><span class="bs-tag bs-s">S</span><span>${esc(d.bs_legend || '')}</span></div></div>
+    </div>
+    <div class="hint" style="padding:4px 4px 0;line-height:1.8">${esc(d.notice || '')}</div>`;
+}
+function drawStockMinute(d) {
+  const svg = document.getElementById('stockMinuteSvg');
+  if (!svg) return;
+  const mins = d.minutes || [];
+  if (!mins.length) {
+    svg.innerHTML = '<text x="360" y="150" text-anchor="middle" fill="#94a3b8" font-size="13">暂无分时数据</text>';
+    return;
+  }
+  const C = { up: '#d93f3f', down: '#12a06a', price: '#2563eb', avg: '#c97a08', grid: '#e2e8f0', text: '#94a3b8' };
+  const W = 720, H = 300, L = 56, R = 58, T = 16, PH = 184, VT = 214, VH = 46, AX = 290;
+  const x = (idx) => L + (W - L - R) * Math.min(240, Math.max(0, idx)) / 240;
+  const q = d.quote || {};
+  const prev = Number(q.prev_close) || mins[0].price;
+  let hi = Math.max(Number(q.high) || 0, prev);
+  let lo = Math.min(Number(q.low) || Infinity, prev);
+  mins.forEach((m) => { hi = Math.max(hi, m.price, m.avg); lo = Math.min(lo, m.price, m.avg); });
+  if (!isFinite(hi) || !isFinite(lo) || hi <= lo) { hi = prev * 1.01; lo = prev * 0.99; }
+  const pad = (hi - lo) * 0.08;
+  hi += pad; lo -= pad;
+  const y = (v) => T + (hi - v) / (hi - lo) * PH;
+  let out = '';
+  [hi, prev, lo].forEach((v) => {
+    const yy = y(v).toFixed(1);
+    out += `<line x1="${L}" y1="${yy}" x2="${W - R}" y2="${yy}" stroke="${C.grid}" stroke-width="1" ${Math.abs(v - prev) < 1e-9 ? 'stroke-dasharray="4 4"' : ''}/>`;
+    const pct = ((v / prev - 1) * 100);
+    if (Math.abs(y(v) - y(prev)) >= 15 || Math.abs(v - prev) < 1e-9) {
+      out += `<text x="${L - 6}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end" fill="${v >= prev ? C.up : C.down}" font-size="11">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</text>`;
+    }
+    out += `<text x="${W - R + 6}" y="${(y(v) + 4).toFixed(1)}" fill="${C.text}" font-size="11">${v.toFixed(2)}</text>`;
+  });
+  const pts = mins.map((m) => `${x(m.index).toFixed(1)},${y(m.price).toFixed(1)}`).join(' ');
+  out += `<polygon points="${x(0).toFixed(1)},${(T + PH)} ${pts} ${x(mins[mins.length - 1].index).toFixed(1)},${(T + PH)}" fill="${C.price}" fill-opacity="0.07"/>`;
+  out += `<polyline points="${pts}" fill="none" stroke="${C.price}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>`;
+  const avgPts = mins.map((m) => `${x(m.index).toFixed(1)},${y(m.avg).toFixed(1)}`).join(' ');
+  out += `<polyline points="${avgPts}" fill="none" stroke="${C.avg}" stroke-width="1.3" stroke-linejoin="round"/>`;
+  let mv = 0;
+  mins.forEach((m) => { if (m.vol > mv) mv = m.vol; });
+  const bw = Math.max(1.2, (W - L - R) / 240 * 0.62);
+  mins.forEach((m, i) => {
+    const ref = i === 0 ? prev : mins[i - 1].price;
+    const col = m.price >= ref ? C.up : C.down;
+    const h = Math.max(1, m.vol / (mv || 1) * VH);
+    out += `<rect x="${(x(m.index) - bw / 2).toFixed(1)}" y="${(VT + VH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" fill="${col}"/>`;
+  });
+  const last = mins[mins.length - 1];
+  out += `<circle cx="${x(last.index).toFixed(1)}" cy="${y(last.price).toFixed(1)}" r="3" fill="${C.price}"/>`;
+  (d.events || []).forEach((e) => {
+    const idx = e.index != null ? e.index : (mins.find((m) => m.time === e.time) || {}).index;
+    if (idx == null) return;
+    const ex = x(idx), ey = y(e.price);
+    const col = e.type === 'B' ? C.up : C.down;
+    const by = e.type === 'B' ? Math.min(T + PH - 17, ey + 9) : Math.max(T, ey - 25);
+    out += `<g><title>${esc(e.time)} ${e.type} @${Number(e.price).toFixed(2)} · ${esc(e.reason || '')}</title>`;
+    out += `<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${e.type === 'B' ? by : by + 16}" stroke="${col}" stroke-width="1" stroke-dasharray="2 2"/>`;
+    out += `<rect x="${(ex - 11).toFixed(1)}" y="${by.toFixed(1)}" width="22" height="16" rx="4" fill="#ffffff" stroke="${col}" stroke-width="1.4"/>`;
+    out += `<text x="${ex.toFixed(1)}" y="${(by + 11.5).toFixed(1)}" text-anchor="middle" fill="${col}" font-size="11" font-weight="700">${e.type}</text>`;
+    out += `<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="2.5" fill="${col}"/></g>`;
+  });
+  [[0, '09:30'], [60, '10:30'], [120, '11:30/13:00'], [180, '14:00'], [240, '15:00']].forEach((t) => {
+    out += `<text x="${x(t[0]).toFixed(1)}" y="${AX}" text-anchor="${t[0] === 0 ? 'start' : (t[0] === 240 ? 'end' : 'middle')}" fill="${C.text}" font-size="11">${t[1]}</text>`;
+  });
+  svg.innerHTML = out;
+  const read = document.getElementById('stockMinuteRead');
+  const resetRead = () => { if (read) read.textContent = '移动鼠标查看某一分钟'; };
+  svg.onmousemove = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const sx = (ev.clientX - rect.left) / rect.width * W;
+    const target = Math.round((sx - L) / (W - L - R) * 240);
+    let best = mins[0], bestD = Infinity;
+    mins.forEach((m) => { const dlt = Math.abs(m.index - target); if (dlt < bestD) { bestD = dlt; best = m; } });
+    if (!read) return;
+    const pct = (best.price / prev - 1) * 100;
+    read.textContent = best.time + '  价 ' + best.price.toFixed(2) + '  ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%  均价 ' + best.avg.toFixed(2);
+  };
+  svg.onmouseleave = resetRead;
+  resetRead();
+}
+function drawStockDaily(d) {
+  const svg = document.getElementById('stockDailySvg');
+  if (!svg) return;
+  const all = d.daily || [];
+  if (!all.length) {
+    svg.innerHTML = '<text x="360" y="170" text-anchor="middle" fill="#94a3b8" font-size="13">暂无日 K 数据</text>';
+    return;
+  }
+  const C = { up: '#d93f3f', down: '#12a06a', grid: '#e2e8f0', text: '#94a3b8', mid: '#c97a08', band: '#94a3b8' };
+  const NMAX = state.stockKRange === 120 ? 120 : 60;
+  const bars = all.slice(-NMAX);
+  const N = bars.length;
+  const W = 720, H = 340, L = 14, R = 64, T = 16, PE = 224, VT = 246, VH = 50, AX = 326;
+  const step = (W - L - R) / N;
+  const cw = Math.max(2.2, Math.min(7, step * 0.62));
+  const cx = (i) => L + step * (i + 0.5);
+  let hi = -1e18, lo = 1e18;
+  bars.forEach((b) => {
+    hi = Math.max(hi, b.high); lo = Math.min(lo, b.low);
+    if (b.top != null) hi = Math.max(hi, b.top);
+    if (b.bottom != null) lo = Math.min(lo, b.bottom);
+  });
+  if (!isFinite(hi) || !isFinite(lo) || hi <= lo) { hi = 1; lo = 0; }
+  const pad = (hi - lo) * 0.08;
+  hi += pad; lo -= pad;
+  const y = (v) => T + (hi - v) / (hi - lo) * PE;
+  let out = '';
+  for (let k = 0; k < 4; k++) {
+    const gv = hi - (hi - lo) * k / 3;
+    out += `<line x1="${L}" y1="${y(gv).toFixed(1)}" x2="${W - R}" y2="${y(gv).toFixed(1)}" stroke="${C.grid}" stroke-width="1"/>`;
+    out += `<text x="${W - R + 6}" y="${(y(gv) + 4).toFixed(1)}" fill="${C.text}" font-size="11">${gv.toFixed(2)}</text>`;
+  }
+  const linePts = (key) => {
+    const arr = [];
+    bars.forEach((b, i) => { if (b[key] != null) arr.push(`${cx(i).toFixed(1)},${y(b[key]).toFixed(1)}`); });
+    return arr.join(' ');
+  };
+  const topPts = linePts('top'), botPts = linePts('bottom'), midPts = linePts('mid');
+  if (topPts) out += `<polyline points="${topPts}" fill="none" stroke="${C.band}" stroke-width="1" stroke-dasharray="3 3" opacity="0.65"/>`;
+  if (botPts) out += `<polyline points="${botPts}" fill="none" stroke="${C.band}" stroke-width="1" stroke-dasharray="3 3" opacity="0.65"/>`;
+  if (midPts) out += `<polyline points="${midPts}" fill="none" stroke="${C.mid}" stroke-width="1.2"/>`;
+  let mv = 0;
+  bars.forEach((b) => { if (b.volume > mv) mv = b.volume; });
+  bars.forEach((b, i) => {
+    const up = b.close >= b.open;
+    const col = up ? C.up : C.down;
+    const x = cx(i);
+    out += `<g><title>${esc(b.date)} 开${Number(b.open).toFixed(2)} 高${Number(b.high).toFixed(2)} 低${Number(b.low).toFixed(2)} 收${Number(b.close).toFixed(2)}${b.temp ? '（实时）' : ''}</title>`;
+    out += `<line x1="${x.toFixed(1)}" y1="${y(b.high).toFixed(1)}" x2="${x.toFixed(1)}" y2="${y(b.low).toFixed(1)}" stroke="${col}" stroke-width="1"/>`;
+    const y1 = y(Math.max(b.open, b.close)), y2 = y(Math.min(b.open, b.close));
+    out += `<rect x="${(x - cw / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${cw.toFixed(1)}" height="${Math.max(1, y2 - y1).toFixed(1)}" fill="${col}"/>`;
+    const vh = Math.max(1, (b.volume || 0) / (mv || 1) * VH);
+    out += `<rect x="${(x - cw / 2).toFixed(1)}" y="${(VT + VH - vh).toFixed(1)}" width="${cw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${col}" opacity="0.72"/></g>`;
+    const bw = 18, bh = 15;
+    if (b.b) {
+      const bx = Math.max(L, Math.min(W - R - bw, x - bw / 2));
+      const byy = Math.max(T, Math.min(T + PE - bh + 4, y(b.low) + 4));
+      out += `<g><title>B · ${esc(b.date)} · ${esc(b.b_reason || '')}</title><rect x="${bx.toFixed(1)}" y="${byy.toFixed(1)}" width="${bw}" height="${bh}" rx="3" fill="#ffffff" stroke="${C.up}" stroke-width="1.1"/><text x="${(bx + bw / 2).toFixed(1)}" y="${(byy + 11.5).toFixed(1)}" text-anchor="middle" fill="${C.up}" font-size="10.5" font-weight="700">B</text></g>`;
+    }
+    if (b.s) {
+      const bx = Math.max(L, Math.min(W - R - bw, x - bw / 2));
+      const byy = Math.max(T, Math.min(T + PE - bh + 4, y(b.high) - 4 - bh));
+      out += `<g><title>S · ${esc(b.date)} · ${esc(b.s_reason || '')}</title><rect x="${bx.toFixed(1)}" y="${byy.toFixed(1)}" width="${bw}" height="${bh}" rx="3" fill="#ffffff" stroke="${C.down}" stroke-width="1.1"/><text x="${(bx + bw / 2).toFixed(1)}" y="${(byy + 11.5).toFixed(1)}" text-anchor="middle" fill="${C.down}" font-size="10.5" font-weight="700">S</text></g>`;
+    }
+  });
+  const lbl = [0, Math.floor((N - 1) / 4), Math.floor((N - 1) / 2), Math.floor((N - 1) * 3 / 4), N - 1];
+  lbl.forEach((i) => {
+    if (!bars[i]) return;
+    out += `<text x="${cx(i).toFixed(1)}" y="${AX}" text-anchor="${i === 0 ? 'start' : (i === N - 1 ? 'end' : 'middle')}" fill="${C.text}" font-size="11">${String(bars[i].date || '').slice(5)}</text>`;
+  });
+  svg.innerHTML = out;
 }
 
 // ── 龙虎榜页 ──
@@ -2221,6 +2632,39 @@ async function handleAction(action, el) {
       await triggerIntradayRun(false);
       break;
     }
+    case 'open-stock': {
+      const sym = (el.dataset.symbol || '').trim();
+      if (!sym) break;
+      if (!state.stockData || state.stockData.symbol !== sym) {
+        state.stockData = null;
+        state.stockError = '';
+        state.stockSuggestions = [];
+        state.stockNextAt = 0;
+      }
+      state.stockSymbol = sym;
+      await navigate('stock');
+      break;
+    }
+    case 'stock-search': {
+      const input = document.getElementById('stockSearch');
+      const q = (input && input.value || '').trim();
+      if (!q) { toast('请输入股票代码或名称', 'warn'); break; }
+      state.stockSymbol = q;
+      state.stockData = null;
+      state.stockNextAt = 0;
+      await enterStock();
+      break;
+    }
+    case 'stock-refresh': {
+      if (state.stockSymbol) await loadStockDetail(state.stockSymbol);
+      break;
+    }
+    case 'stock-range': {
+      const r = parseInt(el.dataset.range || '60', 10);
+      state.stockKRange = r === 120 ? 120 : 60;
+      renderStock();
+      break;
+    }
     case 'intraday-filter': {
       state.intradayFilter = el.dataset.key || 'all';
       renderIntraday();
@@ -2280,7 +2724,7 @@ async function handleAction(action, el) {
       break;
     }
     case 'custom-restore-builtins': {
-      if (!window.confirm('将把 8 个内置策略重置为默认条件（自定义策略会保留），确定继续吗？')) break;
+      if (!window.confirm('将把 9 个内置策略重置为默认条件（自定义策略会保留），确定继续吗？')) break;
       try {
         const res = await api('/api/custom_strategies/restore_builtins', { method: 'POST', body: '{}' });
         state.customList = res.strategies || [];
@@ -2591,7 +3035,7 @@ function bindEvents() {
     }
   });
 
-  document.addEventListener('keydown', (ev) => {
+  document.addEventListener('keydown', async (ev) => {
     if (ev.key === 'Escape') {
       const um = document.getElementById('updateModal');
       if (um && !um.classList.contains('hidden')) { closeUpdateModal(); return; }
@@ -2604,6 +3048,16 @@ function bindEvents() {
     }
     if (ev.key === 'Enter' && ev.target && ev.target.id === 'webhookInput') {
       handleAction('save-webhook', ev.target);
+    }
+    if (ev.key === 'Enter' && ev.target && ev.target.id === 'stockSearch') {
+      const q = (ev.target.value || '').trim();
+      if (q) {
+        state.stockSymbol = q;
+        state.stockData = null;
+        state.stockNextAt = 0;
+        await enterStock();
+      }
+      return;
     }
     if (ev.key === 'Enter' && ev.target && ev.target.id === 'lhbSearch') {
       const kw = (state.lhbQuery || '').trim();

@@ -18,9 +18,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from sequoia_x.app import analytics, custom, intraday, lhb, paths, runner, state, updater, version_check
+from sequoia_x.app import (
+    analytics,
+    custom,
+    intraday,
+    lhb,
+    paths,
+    runner,
+    state,
+    stock_detail,
+    updater,
+    version_check,
+)
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -303,6 +314,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(analytics.get_analytics())
             if path == "/api/intraday":
                 return self._json({"session": intraday.session_status(), "last": intraday.get_last()})
+            if path == "/api/stock/detail":
+                q = (query.get("q") or query.get("symbol") or [""])[0].strip()
+                try:
+                    return self._json(stock_detail.get_stock_detail(q))
+                except stock_detail.StockLookupError as exc:
+                    return self._json({"error": str(exc), "suggestions": exc.suggestions}, 404)
+                except Exception as exc:  # noqa: BLE001
+                    return self._json({"error": str(exc)}, 502)
             if path == "/api/lhb":
                 date = (query.get("date") or [""])[0].strip() or None
                 refresh = (query.get("refresh") or ["0"])[0].lower() in ("1", "true", "yes")
