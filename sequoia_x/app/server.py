@@ -33,7 +33,7 @@ from sequoia_x.app import (
     version_check,
 )
 
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 
 MIME = {
     ".html": "text/html; charset=utf-8",

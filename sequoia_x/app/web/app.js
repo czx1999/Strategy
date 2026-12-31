@@ -35,7 +35,7 @@ const PAGE_META = {
   selection: ['选股结果', '查看命中股票、入选原因与雪球链接'],
   intraday: ['盘中预选', '盘中实时快照预选 · 收盘前参考，不写入历史'],
   stock: ['个股走势', '实时分时走势 · 统一 B/S 触发点 · 日 K 线与触发记录'],
-  bsmon: ['B/S 监控', '股票池 B/S 监控（最近 1 分钟两区展示）· 个股重点监控（全局提醒）'],
+  bsmon: ['B/S 监控', '股票池 B/S 监控（左买点 B / 右卖点 S 两个列表，每 10 秒刷新）· 个股重点监控（全局提醒）'],
   lhb: ['龙虎榜', '每日交易公开信息 · 买入前五 / 卖出前五席位'],
   custom: ['我的策略', '自由组合条件 · 保存后随时调整 · 支持导入导出'],
   history: ['历史记录', '每次选股运行的时间与结果存档'],
@@ -77,8 +77,8 @@ function initialFocusIv() {
     return [0, 10, 30, 60].includes(v) ? v : FOCUS_DEFAULT_IV;
   } catch (e) { return FOCUS_DEFAULT_IV; }
 }
-const BSMON_DEFAULT_SEC = 30;
-const BSMON_RECENT_SEC = 60;
+const BSMON_DEFAULT_SEC = 10;
+const BSMON_LATEST_N = 3;
 function initialBsMonAutoSec() {
   try {
     const raw = localStorage.getItem(BSMON_AUTO_KEY);
@@ -151,7 +151,6 @@ const state = {
   bsmonAutoError: '',
   bsmonOffset: 0,
   bsmonNewIds: [],
-  bsmonRecentSig: '',
   focus: null,
   focusSettings: null,
   focusSession: null,
@@ -603,7 +602,7 @@ function bsmonTabBar() {
   return `<div class="bsmon-tabs">
       <button class="bsmon-tab ${tab === 'pool' ? 'active' : ''}" data-action="bsmon-tab" data-tab="pool">股票池 B/S 监控</button>
       <button class="bsmon-tab ${tab === 'focus' ? 'active' : ''}" data-action="bsmon-tab" data-tab="focus">个股重点监控<span class="bsmon-tab-dot ${state.focusUnseen ? '' : 'hidden'}" id="bsmonFocusTabDot" title="重点监控有新触发的 B/S 信号"></span></button>
-      <span class="bsmon-tab-hint">${tab === 'pool' ? '盘中预选股票池 · 最近 1 分钟买点 / 卖点分两区展示' : '同时盯住多只重点股（最多 10 只） · 新触发全局提醒'}</span>
+      <span class="bsmon-tab-hint">${tab === 'pool' ? '盘中预选股票池 · 每 10 秒刷新 · 左侧买点 B 列表 / 右侧卖点 S 列表，最新触发记在最上面' : '同时盯住多只重点股（最多 10 只） · 新触发全局提醒'}</span>
     </div>`;
 }
 async function navigate(page, skipLoad) {
@@ -1515,14 +1514,30 @@ function stockDetailHTML(d) {
     ['成交量', fmtStockVol(q.volume)],
     ['成交额', fmtStockAmt(q.amount)],
   ].map((x) => `<div class="stock-metric"><span class="sub">${x[0]}</span><b>${x[1]}</b></div>`).join('');
-  const rows = evs.map((e) => `<tr>
-      <td class="mono">${esc(e.time)}</td>
-      <td><span class="bs-tag ${e.type === 'B' ? 'bs-b' : 'bs-s'}" style="margin-right:0">${e.type}</span></td>
-      <td class="num" style="font-weight:650">${Number(e.price).toFixed(2)}</td>
-      <td class="reason-cell">${esc(e.reason || (e.rules || []).join('；'))}</td>
-    </tr>`).join('');
-  const eventTable = rows
-    ? `<div class="table-wrap"><table class="data"><thead><tr><th style="width:70px">时间</th><th style="width:64px">信号</th><th style="width:88px" class="r">触发价</th><th>命中的公式与条件</th></tr></thead><tbody>${rows}</tbody></table></div>`
+  const sortDescEv = (list) => list
+    .map((e, i) => ({ e, i }))
+    .sort((x, y) => String(y.e.time || '').localeCompare(String(x.e.time || '')) || y.i - x.i)
+    .map((x) => x.e);
+  const zoneRows = (list, kind) => list.length
+    ? `<div class="table-wrap"><table class="data"><thead><tr><th style="width:62px">时间</th><th style="width:76px" class="r">触发价</th><th>命中的公式与条件</th></tr></thead><tbody>${list.map((e) => `<tr>
+        <td class="mono">${esc(e.time)}</td>
+        <td class="num" style="font-weight:650">${Number(e.price).toFixed(2)}</td>
+        <td class="reason-cell">${esc(e.reason || (e.rules || []).join('；'))}</td>
+      </tr>`).join('')}</tbody></table></div>`
+    : `<div class="ev-zone-empty">今日暂无${kind === 'B' ? '买点 B' : '卖点 S'}触发</div>`;
+  const bEvs = sortDescEv(evs.filter((e) => e.type === 'B'));
+  const sEvs = sortDescEv(evs.filter((e) => e.type === 'S'));
+  const eventTable = evs.length
+    ? `<div class="ev-zones">
+        <section class="ev-zone ev-zone-b" id="stockEvB">
+          <div class="ev-zone-head"><span class="bsmon-area-badge b">B</span><div class="ev-zone-titles"><div class="ev-zone-title">买点 B 记录</div><div class="ev-zone-sub">${bEvs.length} 次 · 按时间倒序</div></div><span class="bsmon-area-count">${bEvs.length} 条</span></div>
+          <div class="ev-zone-body">${zoneRows(bEvs, 'B')}</div>
+        </section>
+        <section class="ev-zone ev-zone-s" id="stockEvS">
+          <div class="ev-zone-head"><span class="bsmon-area-badge s">S</span><div class="ev-zone-titles"><div class="ev-zone-title">卖点 S 记录</div><div class="ev-zone-sub">${sEvs.length} 次 · 按时间倒序</div></div><span class="bsmon-area-count">${sEvs.length} 条</span></div>
+          <div class="ev-zone-body">${zoneRows(sEvs, 'S')}</div>
+        </section>
+      </div>`
     : `<div class="empty-state" style="padding:22px 10px"><div class="big">今日暂无 B/S 触发</div><div>B/S 由四套公式合并判断，触发后会在分时走势线对应价位标出并保留。</div></div>`;
   const srange = state.stockKRange === 120 ? 120 : 60;
   return `<div class="card stock-head-card">
@@ -1547,7 +1562,7 @@ function stockDetailHTML(d) {
       <div class="card-body"><div class="chart-wrap"><svg id="stockDailySvg" class="stock-svg" viewBox="0 0 720 340" role="img" aria-label="日 K 线与 B/S 点"></svg></div></div>
     </div>
     <div class="card">
-      <div class="card-head" style="padding-bottom:4px"><div class="card-title">今日 B/S 触发记录 <span class="sub">共 ${evs.length} 次 · 触发后保留在分时走势对应价位</span></div></div>
+      <div class="card-head" style="padding-bottom:4px"><div class="card-title">今日 B/S 触发记录 <span class="sub">共 ${evs.length} 次 · 买点 B / 卖点 S 分两区展示 · 触发后保留在分时走势对应价位</span></div></div>
       <div class="card-body">${eventTable}<div class="bs-legend" style="padding-top:8px"><span class="bs-tag bs-b">B</span><span class="bs-tag bs-s">S</span><span>${esc(d.bs_legend || '')}</span></div></div>
     </div>
     <div class="hint" style="padding:4px 4px 0;line-height:1.8">${esc(d.notice || '')}</div>`;
@@ -1810,14 +1825,6 @@ function bsmonAutoLabel(sec) {
   return sec + ' 秒';
 }
 function bsmonNowSec() { return Date.now() / 1000 + (state.bsmonOffset || 0); }
-function bsmonRecentEvents() {
-  const d = state.bsmon;
-  if (!d || !Array.isArray(d.events)) return [];
-  const now = bsmonNowSec();
-  return d.events
-    .filter((e) => now - Number(e.ts || 0) <= BSMON_RECENT_SEC + 0.05)
-    .sort((a, b) => Number(b.ts) - Number(a.ts) || Number(b.id) - Number(a.id));
-}
 function bsmonNewSet() { return new Set(state.bsmonNewIds || []); }
 function bsmonItemHTML(e, kind, newSet) {
   const isNew = newSet.has(e.id);
@@ -1841,60 +1848,46 @@ function bsmonItemHTML(e, kind, newSet) {
       ${strats ? `<div class="bsmon-item-strats" title="命中策略">盘中预选：${esc(strats)}</div>` : ''}
     </div>`;
 }
-function bsmonAreasHTML() {
-  const recent = bsmonRecentEvents();
-  const newSet = bsmonNewSet();
-  const bList = recent.filter((e) => e.type === 'B');
-  const sList = recent.filter((e) => e.type === 'S');
-  const updated = (state.bsmon && state.bsmon.time) || '';
-  const area = (kind, title, list, empty) => `<section class="bsmon-area bsmon-area-${kind}" id="bsmonArea${kind.toUpperCase()}">
-      <div class="bsmon-area-head">
-        <span class="bsmon-area-badge ${kind}">${kind.toUpperCase()}</span>
-        <div class="bsmon-area-titles">
-          <div class="bsmon-area-title">${title}</div>
-          <div class="bsmon-area-sub">最近 1 分钟内触发${updated ? ` · ${esc(updated)} 刷新` : ''}</div>
-        </div>
-        <span class="bsmon-area-count">${list.length} 只</span>
-      </div>
-      <div class="bsmon-area-body">${list.length ? list.map((e) => bsmonItemHTML(e, kind, newSet)).join('') : `<div class="bsmon-area-empty">${empty}</div>`}</div>
-    </section>`;
-  return `<div class="bsmon-areas">
-      ${area('b', '买点 B', bList, '最近 1 分钟暂无买点触发')}
-      ${area('s', '卖点 S', sList, '最近 1 分钟暂无卖点触发')}
-    </div>`;
-}
 function bsmonTodayHTML() {
   const d = state.bsmon || {};
   const events = Array.isArray(d.events) ? d.events : [];
   const newSet = bsmonNewSet();
-  const rows = events.map((e) => {
-    const isNew = newSet.has(e.id);
-    const typ = e.type === 'B' ? 'B' : 'S';
-    const chg = e.change_rate != null ? fmtPctNum(e.change_rate) : '—';
-    return `<tr class="${isNew ? 'new-row' : ''}">
-        <td class="mono">${esc(e.time || '')}</td>
-        <td><span class="code-cell stock-jump" data-action="open-stock" data-symbol="${esc(e.symbol)}">${esc(e.symbol)}</span></td>
-        <td><span class="name-cell stock-jump" data-action="open-stock" data-symbol="${esc(e.symbol)}">${esc(e.name || '—')}</span></td>
-        <td><span class="bs-tag bs-${typ.toLowerCase()}">${typ}</span>${Number(e.hits || 1) > 1 ? `<span class="bsmon-hits" title="1 分钟内重复触发已合并记录">×${esc(e.hits)}</span>` : ''}</td>
-        <td class="num" style="font-weight:650">${e.price != null ? Number(e.price).toFixed(2) : '—'}</td>
-        <td class="chg ${signClass(e.change_rate)}">${esc(chg)}</td>
-        <td class="reason-cell">${esc(e.reason || '')}</td>
-        <td>${esc((e.strategies || []).join('、') || '—')}</td>
-        <td><button class="xq-link stock-btn" data-action="open-stock" data-symbol="${esc(e.symbol)}">走势</button></td>
-      </tr>`;
-  }).join('');
+  const sorted = events.slice().sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0) || Number(b.id || 0) - Number(a.id || 0));
   const counts = d.counts || {};
+  const zone = (kind, list) => {
+    const isB = kind === 'B';
+    const rows = list.map((e) => {
+      const isNew = newSet.has(e.id);
+      const chg = e.change_rate != null ? fmtPctNum(e.change_rate) : '—';
+      const strats = (e.strategies || []).join('、');
+      return `<tr class="${isNew ? 'new-row' : ''}">
+          <td class="mono">${esc(e.time || '')}${Number(e.hits || 1) > 1 ? `<span class="bsmon-hits" title="1 分钟内重复触发已合并记录">×${esc(e.hits)}</span>` : ''}</td>
+          <td><div><span class="code-cell stock-jump" data-action="open-stock" data-symbol="${esc(e.symbol)}">${esc(e.symbol)}</span></div><div><span class="name-cell stock-jump" data-action="open-stock" data-symbol="${esc(e.symbol)}">${esc(e.name || '—')}</span></div></td>
+          <td class="num" style="font-weight:650">${e.price != null ? Number(e.price).toFixed(2) : '—'}</td>
+          <td class="chg ${signClass(e.change_rate)}" style="text-align:right">${esc(chg)}</td>
+          <td class="reason-cell">${esc(e.reason || '')}${strats ? `<div class="bsmon-tzone-strats">预选：${esc(strats)}</div>` : ''}</td>
+          <td><button class="xq-link stock-btn" data-action="open-stock" data-symbol="${esc(e.symbol)}">走势</button></td>
+        </tr>`;
+    }).join('');
+    const body = list.length
+      ? `<div class="table-wrap"><table class="data bsmon-today-table">
+          <thead><tr><th style="width:56px">时间</th><th style="width:104px">股票</th><th style="width:56px" class="r">价位</th><th style="width:64px" class="r">涨跌幅</th><th>触发原因 / 预选策略</th><th style="width:42px">走势</th></tr></thead>
+          <tbody>${rows}</tbody></table></div>`
+      : `<div class="bsmon-tzone-empty">今日暂无${isB ? '买点 B' : '卖点 S'}触发</div>`;
+    return `<section class="bsmon-tzone bsmon-tzone-${kind.toLowerCase()}" id="bsmonToday${kind}">
+        <div class="bsmon-tzone-head">
+          <span class="bsmon-area-badge ${kind.toLowerCase()}">${kind}</span>
+          <div class="bsmon-tzone-titles"><div class="bsmon-tzone-title">${isB ? '买点 B 列表' : '卖点 S 列表'}</div><div class="bsmon-tzone-sub">最新触发在最上面 · 今日共 ${list.length} 条</div></div>
+          <span class="bsmon-area-count">${list.length} 条</span>
+        </div>
+        <div class="bsmon-tzone-body">${body}</div>
+      </section>`;
+  };
   const body = events.length
-    ? `<div class="table-wrap"><table class="data">
-          <thead><tr><th style="width:88px">时间</th><th style="width:86px">代码</th><th style="width:104px">名称</th><th style="width:92px">信号</th><th style="width:82px" class="r">价位</th><th style="width:86px" class="r">涨跌幅</th><th>触发原因</th><th style="width:190px">盘中预选策略</th><th style="width:70px">走势</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table></div>`
-    : `<div class="bsmon-area-empty" style="padding:26px 8px">今日尚未记录到新触发的 B/S 信号（首次刷新先建立基线，之后每次刷新记录由未触发变为触发的股票）</div>`;
-  return `<div class="card bsmon-today">
-      <div class="card-head" style="padding-bottom:6px">
-        <div class="card-title">今日触发记录 <span class="sub">共 ${events.length} 条 · B ${fmtInt(counts.today_b || 0)} 次 / S ${fmtInt(counts.today_s || 0)} 次 · 按触发时间倒序</span></div>
-      </div>
-      <div class="card-body">${body}</div>
+    ? `<div class="bsmon-today-zones">${zone('B', sorted.filter((e) => e.type === 'B'))}${zone('S', sorted.filter((e) => e.type === 'S'))}</div>`
+    : `<div class="card"><div class="bsmon-area-empty" style="padding:34px 8px">今日尚未记录到新触发的 B/S 信号（首次刷新先建立基线，之后每次刷新把由未触发变为触发的操作点记录到左右列表最上方）</div></div>`;
+  return `<div class="bsmon-dual" id="bsmonHistory">
+      ${body}
     </div>`;
 }
 function bsmonStatusText() {
@@ -1937,25 +1930,9 @@ function stopBsMonAuto() {
   state.bsmonNextAt = 0;
   state.bsmonAutoPending = false;
 }
-function renderBsMonAreas() {
-  const el = document.getElementById('bsmonAreas');
-  if (el) el.innerHTML = bsmonAreasHTML();
-}
-function bsmonRecentSigOf() {
-  return bsmonRecentEvents().map((e) => `${e.id}:${e.type}:${e.hits || 1}`).join(',');
-}
-function updateBsMonRecentIfChanged() {
-  if (!poolTabActive() || !state.bsmon) return;
-  const sig = bsmonRecentSigOf();
-  if (sig !== state.bsmonRecentSig) {
-    state.bsmonRecentSig = sig;
-    renderBsMonAreas();
-  }
-}
 async function bsmonAutoTick() {
   if (!poolTabActive()) { stopBsMonAuto(); return; }
   updateBsMonAutoUI();
-  updateBsMonRecentIfChanged();
   const sec = state.bsmonAutoSec;
   const sess = state.bsmonSession || {};
   if (!sec || !sess.allowed) return;
@@ -2034,7 +2011,7 @@ function renderBsMon() {
   const top = `<div class="ops">
       <div class="ops-left">
         <div class="ops-title">股票池 B/S 实时监控 <span class="pill ${sess.allowed ? 'amber' : ''}">${esc(sess.phase || (sess.allowed ? '交易中' : '非交易时段'))}</span></div>
-        <div class="ops-desc">以最近一次「盘中预选」股票池为范围，每次刷新用最新价与今日累计成交量重算统一 B/S，记录最近 1 分钟内新触发（由未触发变为触发）的股票，按买点 B / 卖点 S 两个区域展示；仅在内存中记录，不写库、不推飞书。</div>
+        <div class="ops-desc">以最近一次「盘中预选」股票池为范围，默认每 10 秒用最新价与今日累计成交量重算统一 B/S，记录「未触发 → 触发」的操作点：左侧「买点 B 列表」、右侧「卖点 S 列表」，每次刷新把最新操作点记在最上面；仅在内存中记录，不写库、不推飞书。</div>
       </div>
       <div class="ops-actions">
         <div class="intra-auto">
@@ -2076,10 +2053,9 @@ function renderBsMon() {
         <button class="btn btn-primary btn-sm" data-action="bsmon-go-intraday">去「盘中预选」</button>
       </div>`;
   } else {
-    body = `<div id="bsmonAreas">${bsmonAreasHTML()}</div>${bsmonTodayHTML()}`;
+    body = bsmonTodayHTML();
   }
   view.innerHTML = `<div class="inner">${bsmonTabBar()}${top}${poolStrip}${banners.join('')}${body}</div>`;
-  state.bsmonRecentSig = bsmonRecentSigOf();
   updateBsMonAutoUI();
 }
 
@@ -2628,18 +2604,30 @@ function focusDetailHTML(d, settings) {
     ['成交额', fmtStockAmt(q.amount)],
   ].map((x) => `<div class="stock-metric"><span class="sub">${x[0]}</span><b>${x[1]}</b></div>`).join('');
   const newKeys = state.focusNewKeys || new Set();
+  const tlItem = (e) => {
+    const isNew = newKeys.has(focusEventKey(d.symbol, d.date, e));
+    const isB = e.type === 'B';
+    return `<div class="focus-tl-item ${isB ? 'focus-tl-b' : 'focus-tl-s'}${isNew ? ' is-new' : ''}">
+        <span class="bs-tag ${isB ? 'bs-b' : 'bs-s'}">${e.type}</span>
+        <div class="focus-tl-main">
+          <div class="focus-tl-top"><span class="focus-tl-time">${esc(e.time)}</span><span class="focus-tl-price ${isB ? 'up' : 'down'}">${Number(e.price).toFixed(2)}</span>${isNew ? '<span class="tag tag-new">新</span>' : ''}</div>
+          <div class="focus-tl-reason" title="${esc(e.reason || '')}">${esc(e.reason || (e.rules || []).join('；'))}</div>
+        </div>
+      </div>`;
+  };
+  const sortDescTl = (list) => list
+    .map((e, i) => ({ e, i }))
+    .sort((x, y) => String(y.e.time || '').localeCompare(String(x.e.time || '')) || y.i - x.i)
+    .map((x) => x.e);
+  const tlGroup = (kind, list) => {
+    const isB = kind === 'B';
+    return `<div class="focus-tl-group" id="focusTl${kind}">
+        <div class="focus-tl-ghead"><span class="bsmon-area-badge ${kind.toLowerCase()}">${kind}</span><span class="focus-tl-gtitle">${isB ? '买点 B' : '卖点 S'}</span><span class="sub">${list.length} 次 · 最新在上</span></div>
+        <div class="focus-tl-items">${list.length ? list.map(tlItem).join('') : `<div class="focus-tl-empty" style="padding:12px 8px">今日暂无${isB ? '买点 B' : '卖点 S'}触发</div>`}</div>
+      </div>`;
+  };
   const timeline = evs.length
-    ? evs.slice().reverse().map((e) => {
-        const isNew = newKeys.has(focusEventKey(d.symbol, d.date, e));
-        const isB = e.type === 'B';
-        return `<div class="focus-tl-item ${isB ? 'focus-tl-b' : 'focus-tl-s'}${isNew ? ' is-new' : ''}">
-            <span class="bs-tag ${isB ? 'bs-b' : 'bs-s'}">${e.type}</span>
-            <div class="focus-tl-main">
-              <div class="focus-tl-top"><span class="focus-tl-time">${esc(e.time)}</span><span class="focus-tl-price ${isB ? 'up' : 'down'}">${Number(e.price).toFixed(2)}</span>${isNew ? '<span class="tag tag-new">新</span>' : ''}</div>
-              <div class="focus-tl-reason" title="${esc(e.reason || '')}">${esc(e.reason || (e.rules || []).join('；'))}</div>
-            </div>
-          </div>`;
-      }).join('')
+    ? tlGroup('B', sortDescTl(evs.filter((e) => e.type === 'B'))) + tlGroup('S', sortDescTl(evs.filter((e) => e.type === 'S')))
     : '<div class="focus-tl-empty">今日暂无 B/S 触发<br><span>首次刷新先建立基线，之后新触发才记录并提醒</span></div>';
   const webhookNote = settings.feishu && !settings.webhook_configured
     ? '<div class="focus-set-warn">尚未配置飞书 Webhook，开启后也不会推送；可到「设置 → 飞书推送」配置。</div>' : '';
@@ -2675,7 +2663,7 @@ function focusDetailHTML(d, settings) {
       </div>
       <div class="focus-side">
         <div class="card">
-          <div class="card-head" style="padding-bottom:4px"><div class="card-title">今日 B/S 触发 <span class="sub">共 ${evs.length} 次 · 最新在上</span></div></div>
+          <div class="card-head" style="padding-bottom:4px"><div class="card-title">今日 B/S 触发记录 <span class="sub">共 ${evs.length} 次 · 分买点 B / 卖点 S 两区 · 最新在上</span></div></div>
           <div class="card-body focus-tl">${timeline}</div>
         </div>
         <div class="card">

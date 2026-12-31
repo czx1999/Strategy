@@ -1076,3 +1076,41 @@ table.data tbody tr.new-row td:first-child { box-shadow: inset 3px 0 0 #3b82f6; 
   .risk-banner { padding: 8px 16px; flex-wrap: wrap; row-gap: 4px; }
   .risk-main { font-size: 14px; }
 }
+
+/* ── 今日 B/S 触发记录分区（个股走势 / 股票池监控 / 重点监控） ── */
+.ev-zones, .bsmon-today-zones {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px; align-items: start;
+}
+.ev-zone, .bsmon-tzone {
+  border: 1px solid var(--line); border-radius: 12px; background: #fff;
+  overflow: hidden; min-width: 0;
+}
+.ev-zone-b, .bsmon-tzone-b { border-top: 3px solid var(--up); }
+.ev-zone-s, .bsmon-tzone-s { border-top: 3px solid var(--down); }
+.ev-zone-head, .bsmon-tzone-head {
+  display: flex; align-items: center; gap: 9px; padding: 9px 12px;
+  border-bottom: 1px dashed var(--line-soft);
+}
+.ev-zone-titles, .bsmon-tzone-titles { flex: 1; min-width: 0; }
+.ev-zone-title, .bsmon-tzone-title { font-size: 13px; font-weight: 750; color: var(--ink); line-height: 1.3; }
+.ev-zone-sub, .bsmon-tzone-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+.ev-zone-head .bsmon-area-badge,
+.bsmon-tzone-head .bsmon-area-badge,
+.focus-tl-ghead .bsmon-area-badge {
+  width: 24px; height: 24px; flex: 0 0 24px; border-radius: 7px; font-size: 12px;
+}
+.ev-zone-body { max-height: 340px; overflow-y: auto; }
+.bsmon-tzone-body { overflow: visible; }
+.ev-zone-empty, .bsmon-tzone-empty {
+  padding: 22px 8px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.6;
+}
+.bsmon-tzone-strats { font-size: 11px; color: var(--muted); margin-top: 1px; line-height: 1.45; }
+.focus-tl-group + .focus-tl-group { margin-top: 10px; }
+.focus-tl-ghead { display: flex; align-items: center; gap: 6px; padding: 2px 2px 6px; }
+.focus-tl-gtitle { font-size: 12.5px; font-weight: 750; color: var(--ink); }
+.focus-tl-items { display: flex; flex-direction: column; gap: 7px; }
+@media (max-width: 1150px) {
+  .ev-zones, .bsmon-today-zones { grid-template-columns: 1fr; }
+}
+
