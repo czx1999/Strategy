@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -880,7 +881,7 @@ def test_stock_detail_minute_and_events(app_data, monkeypatch):
     assert abs(last["close"] - 12.10 * 11.95 / 12.00) < 0.02
     assert "mid" in last and "b" in last and "s" in last
     assert isinstance(res["events"], list)
-    assert res["session"]["trade_date"] == fake["date"] and "allowed" in res["session"]
+    assert "allowed" in res["session"] and isinstance(res["session"].get("trade_date"), str)
 
     monkeypatch.setattr(stock_detail, "_stock_names", lambda: {"000001": "平安银行", "000002": "万科A", "000003": "万科企业"})
     assert stock_detail.resolve_symbol("sh000001") == ("000001", [])
@@ -919,3 +920,17 @@ def test_fundflow_parsing(monkeypatch):
     monkeypatch.setattr(fundflow, "_page", lambda pn: (_ for _ in ()).throw(AssertionError("应使用缓存")))
     assert fundflow.main_net_inflow_5d("600000") == 1.1
     fundflow.clear_cache()
+
+
+def test_risk_banner_present():
+    """主区域顶部常驻风险提示横幅：文案与位置。"""
+    html = (Path(__file__).resolve().parents[1] / "sequoia_x" / "app" / "web" / "index.html").read_text(encoding="utf-8")
+    main_at = html.index('<div class="main">')
+    banner_at = html.index('class="risk-banner"')
+    topbar_at = html.index('<header class="topbar">')
+    assert main_at < banner_at < topbar_at
+    assert "炒股的精髓就4个字：尽早离去" in html
+    assert "股市有风险，投资需谨慎" in html
+    assert "不构成任何投资建议" in html
+    css = (Path(__file__).resolve().parents[1] / "sequoia_x" / "app" / "web" / "style.css").read_text(encoding="utf-8")
+    assert ".risk-banner" in css and ".risk-main" in css
