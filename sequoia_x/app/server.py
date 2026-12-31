@@ -33,7 +33,7 @@ from sequoia_x.app import (
     version_check,
 )
 
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.8.0"
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -320,6 +320,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(bs_monitor.status())
             if path == "/api/focus":
                 return self._json(focus.boot())
+            if path == "/api/stock/kline":
+                q = (query.get("q") or query.get("symbol") or [""])[0].strip()
+                period = (query.get("period") or ["m5"])[0]
+                algo = (query.get("algo") or ["tdx"])[0]
+                try:
+                    return self._json(stock_detail.get_kline_detail(q, period=period, algo=algo))
+                except stock_detail.StockLookupError as exc:
+                    return self._json({"error": str(exc), "suggestions": exc.suggestions}, 404)
+                except Exception as exc:  # noqa: BLE001
+                    return self._json({"error": str(exc)}, 502)
             if path == "/api/stock/detail":
                 q = (query.get("q") or query.get("symbol") or [""])[0].strip()
                 try:

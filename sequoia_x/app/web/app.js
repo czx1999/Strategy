@@ -53,6 +53,15 @@ const INTRADAY_AUTO_OPTIONS = [
 ];
 const INTRADAY_AUTO_KEY = 'seq_intraday_auto';
 const STOCK_REFRESH_MS = 3000;
+const STOCK_K_PERIODS = [
+  { key: 'day', label: '日K' },
+  { key: 'm5', label: '5分' },
+  { key: 'm15', label: '15分' },
+  { key: 'm30', label: '30分' },
+  { key: 'm60', label: '60分' },
+];
+const STOCK_K_MIN_LABELS = { m5: '5 分钟', m15: '15 分钟', m30: '30 分钟', m60: '60 分钟' };
+const STOCK_K_MAX_BARS = 120;
 const BSMON_AUTO_OPTIONS = [
   { sec: 0, label: '手动刷新' },
   { sec: 10, label: '每 10 秒' },
@@ -138,6 +147,12 @@ const state = {
   stockNextAt: 0,
   stockFetching: false,
   stockReqSeq: 0,
+  stockKPeriod: 'day',
+  stockKAlgo: 'tdx',
+  stockKline: null,
+  stockKlineError: '',
+  stockKlineLoading: false,
+  stockKlineSeq: 0,
   bsmon: null,
   bsmonTab: 'pool',
   bsmonError: '',
@@ -170,6 +185,12 @@ const state = {
   focusSearchDraft: '',
   focusSuggestions: [],
   focusAudioCtx: null,
+  focusKPeriod: 'min',
+  focusKAlgo: 'tdx',
+  focusKline: null,
+  focusKlineError: '',
+  focusKlineLoading: false,
+  focusKlineSeq: 0,
   customCatalog: [],
   customList: [],
   customDraft: null,
@@ -1380,6 +1401,29 @@ async function fetchStockDetail(q) {
   }
   return data;
 }
+async function fetchKlineData(q, period, algo) {
+  return api(`/api/stock/kline?q=${encodeURIComponent(q)}&period=${encodeURIComponent(period)}&algo=${encodeURIComponent(algo)}`);
+}
+async function loadStockKline() {
+  if ((state.stockKPeriod || 'day') === 'day' || !state.stockSymbol) return;
+  const seq = ++state.stockKlineSeq;
+  const sym = state.stockSymbol, period = state.stockKPeriod, algo = state.stockKAlgo;
+  state.stockKlineLoading = true;
+  state.stockKlineError = '';
+  if (state.page === 'stock') renderStock();
+  try {
+    const d = await fetchKlineData(sym, period, algo);
+    if (seq !== state.stockKlineSeq) return;
+    if (state.stockSymbol !== sym || state.stockKPeriod !== period || state.stockKAlgo !== algo) return;
+    state.stockKline = d;
+    state.stockKlineLoading = false;
+  } catch (e) {
+    if (seq !== state.stockKlineSeq) return;
+    state.stockKlineLoading = false;
+    state.stockKlineError = e.message || '分钟 K 线加载失败';
+  }
+  if (state.page === 'stock') renderStock();
+}
 async function loadStockDetail(q, opts) {
   opts = opts || {};
   const startedAt = Date.now();
@@ -1403,6 +1447,19 @@ async function loadStockDetail(q, opts) {
     state.stockLoading = false;
     state.stockFetching = false;
     state.stockNextAt = (d.session && d.session.allowed) ? Math.max(Date.now() + 500, startedAt + STOCK_REFRESH_MS) : 0;
+    if ((state.stockKPeriod || 'day') !== 'day') {
+      try {
+        const k = await fetchKlineData(d.symbol, state.stockKPeriod, state.stockKAlgo);
+        if (seq !== state.stockReqSeq) return;
+        state.stockKline = k;
+        state.stockKlineError = '';
+        state.stockKlineLoading = false;
+      } catch (e) {
+        if (seq !== state.stockReqSeq) return;
+        state.stockKlineError = e.message || '分钟 K 线加载失败';
+        state.stockKlineLoading = false;
+      }
+    }
     if (state.page === 'stock') {
       renderStock();
       ensureStockTicker();
@@ -1496,7 +1553,8 @@ function renderStock() {
   updateStockAutoUI();
   if (d) {
     drawStockMinute(d);
-    drawStockDaily(d);
+    if ((state.stockKPeriod || 'day') === 'day') drawStockDaily(d);
+    else drawStockKlineBoard();
   }
 }
 function stockDetailHTML(d) {
@@ -1540,6 +1598,14 @@ function stockDetailHTML(d) {
       </div>`
     : `<div class="empty-state" style="padding:22px 10px"><div class="big">今日暂无 B/S 触发</div><div>B/S 由四套公式合并判断，触发后会在分时走势线对应价位标出并保留。</div></div>`;
   const srange = state.stockKRange === 120 ? 120 : 60;
+  const kperiod = state.stockKPeriod || 'day';
+  const kalgo = state.stockKAlgo || 'tdx';
+  const isMinK = kperiod !== 'day';
+  const kLabel = STOCK_K_MIN_LABELS[kperiod] || '';
+  const kTitle = isMinK ? `${kLabel} K 线 · BOLL(20,2) 与 B/S 点` : '日 K 线 · BOLL(20,2) 与统一 B/S 点';
+  const kSub = isMinK
+    ? `${kalgo === 'tdx' ? '通达信公式①（与副图买卖点一致）' : '统一四公式'} · 最近 ${STOCK_K_MAX_BARS} 根 · 盘中实时更新`
+    : '后复权 · 今日为实时临时 K 线';
   return `<div class="card stock-head-card">
       <div class="stock-head">
         <div class="stock-head-main">
@@ -1556,10 +1622,15 @@ function stockDetailHTML(d) {
     </div>
     <div class="card stock-chart-card">
       <div class="card-head" style="padding-bottom:4px">
-        <div class="card-title">日 K 线 · BOLL(20,2) 与统一 B/S 点 <span class="sub">后复权 · 今日为实时临时 K 线</span></div>
-        <div class="chips" style="margin:0">${[60, 120].map((r) => `<button class="chip ${srange === r ? 'active' : ''}" data-action="stock-range" data-range="${r}">近${r}日</button>`).join('')}</div>
+        <div class="card-title">${kTitle} <span class="sub">${kSub}</span></div>
+        <div class="stock-k-tools">
+          <div class="chips" style="margin:0">${STOCK_K_PERIODS.map((x) => `<button class="chip ${kperiod === x.key ? 'active' : ''}" data-action="stock-kperiod" data-period="${x.key}">${esc(x.label)}</button>`).join('')}</div>
+          ${isMinK
+            ? `<div class="chips" style="margin:0"><button class="chip ${kalgo === 'tdx' ? 'active' : ''}" data-action="stock-kalgo" data-algo="tdx" title="与通达信「买卖点」副图一致：B = BOLLB 上穿 WIDTH；S = BOLLB 从 1 上方回落带内">通达信公式①</button><button class="chip ${kalgo === 'unified' ? 'active' : ''}" data-action="stock-kalgo" data-algo="unified" title="四套公式合并后的统一 B/S 规则">统一四公式</button></div>`
+            : `<div class="chips" style="margin:0">${[60, 120].map((r) => `<button class="chip ${srange === r ? 'active' : ''}" data-action="stock-range" data-range="${r}">近${r}日</button>`).join('')}</div>`}
+        </div>
       </div>
-      <div class="card-body"><div class="chart-wrap"><svg id="stockDailySvg" class="stock-svg" viewBox="0 0 720 340" role="img" aria-label="日 K 线与 B/S 点"></svg></div></div>
+      <div class="card-body"><div class="chart-wrap"><svg id="stockDailySvg" class="stock-svg" viewBox="0 0 720 340" role="img" aria-label="K 线与 B/S 点"></svg></div>${isMinK ? stockKlineHint() : ''}</div>
     </div>
     <div class="card">
       <div class="card-head" style="padding-bottom:4px"><div class="card-title">今日 B/S 触发记录 <span class="sub">共 ${evs.length} 次 · 买点 B / 卖点 S 分两区展示 · 触发后保留在分时走势对应价位</span></div></div>
@@ -1600,6 +1671,7 @@ function placeChartTip(tip, wrap, clientX, clientY) {
 function drawStockMinute(d, svgId = 'stockMinuteSvg', readId = 'stockMinuteRead') {
   const svg = document.getElementById(svgId);
   if (!svg) return;
+  svg.setAttribute('viewBox', '0 0 720 300');
   const mins = d.minutes || [];
   if (!mins.length) {
     svg.innerHTML = '<text x="360" y="150" text-anchor="middle" fill="#94a3b8" font-size="13">暂无分时数据</text>';
@@ -1707,20 +1779,31 @@ function drawStockMinute(d, svgId = 'stockMinuteSvg', readId = 'stockMinuteRead'
   resetRead();
 }
 function drawStockDaily(d) {
-  const svg = document.getElementById('stockDailySvg');
-  if (!svg) return;
   const all = d.daily || [];
+  const NMAX = state.stockKRange === 120 ? 120 : 60;
+  drawKlineBars('stockDailySvg', all.slice(-NMAX), {
+    empty: '暂无日 K 数据',
+    axisLabel: (b) => String(b.date || '').slice(5),
+    tipTitle: (b) => `${b.date}${b.temp ? ' · 实时' : ''}`,
+  });
+}
+function drawKlineBars(svgId, allBars, opts) {
+  opts = opts || {};
+  const svg = document.getElementById(svgId);
+  if (!svg) return;
+  const all = allBars || [];
+  svg.setAttribute('viewBox', '0 0 720 340');
   if (!all.length) {
-    svg.innerHTML = '<text x="360" y="170" text-anchor="middle" fill="#94a3b8" font-size="13">暂无日 K 数据</text>';
+    svg.innerHTML = `<text x="360" y="170" text-anchor="middle" fill="#94a3b8" font-size="13">${esc(opts.empty || '暂无 K 线数据')}</text>`;
     return;
   }
   const C = { up: '#d93f3f', down: '#12a06a', grid: '#e2e8f0', text: '#94a3b8', mid: '#c97a08', band: '#94a3b8' };
-  const NMAX = state.stockKRange === 120 ? 120 : 60;
+  const NMAX = opts.maxBars || all.length;
   const bars = all.slice(-NMAX);
   const N = bars.length;
   const W = 720, H = 340, L = 14, R = 64, T = 16, PE = 224, VT = 246, VH = 50, AX = 326;
   const step = (W - L - R) / N;
-  const cw = Math.max(2.2, Math.min(7, step * 0.62));
+  const cw = Math.max(1.6, Math.min(7, step * 0.62));
   const cx = (i) => L + step * (i + 0.5);
   let hi = -1e18, lo = 1e18;
   bars.forEach((b) => {
@@ -1732,6 +1815,8 @@ function drawStockDaily(d) {
   const pad = (hi - lo) * 0.08;
   hi += pad; lo -= pad;
   const y = (v) => T + (hi - v) / (hi - lo) * PE;
+  const axisLabel = opts.axisLabel || ((b) => String(b.date || '').slice(5));
+  const tipTitle = opts.tipTitle || ((b) => `${b.date}${b.temp ? ' · 实时' : ''}`);
   let out = '';
   for (let k = 0; k < 4; k++) {
     const gv = hi - (hi - lo) * k / 3;
@@ -1753,7 +1838,8 @@ function drawStockDaily(d) {
     const up = b.close >= b.open;
     const col = up ? C.up : C.down;
     const x = cx(i);
-    out += `<g><title>${esc(b.date)} 开${Number(b.open).toFixed(2)} 高${Number(b.high).toFixed(2)} 低${Number(b.low).toFixed(2)} 收${Number(b.close).toFixed(2)}${b.temp ? '（实时）' : ''}</title>`;
+    const tt = tipTitle(b);
+    out += `<g><title>${esc(tt)} 开${Number(b.open).toFixed(2)} 高${Number(b.high).toFixed(2)} 低${Number(b.low).toFixed(2)} 收${Number(b.close).toFixed(2)}</title>`;
     out += `<line x1="${x.toFixed(1)}" y1="${y(b.high).toFixed(1)}" x2="${x.toFixed(1)}" y2="${y(b.low).toFixed(1)}" stroke="${col}" stroke-width="1"/>`;
     const y1 = y(Math.max(b.open, b.close)), y2 = y(Math.min(b.open, b.close));
     out += `<rect x="${(x - cw / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${cw.toFixed(1)}" height="${Math.max(1, y2 - y1).toFixed(1)}" fill="${col}"/>`;
@@ -1763,18 +1849,18 @@ function drawStockDaily(d) {
     if (b.b) {
       const bx = Math.max(L, Math.min(W - R - bw, x - bw / 2));
       const byy = Math.max(T, Math.min(T + PE - bh + 4, y(b.low) + 4));
-      out += `<g><title>B · ${esc(b.date)} · ${esc(b.b_reason || '')}</title><rect x="${bx.toFixed(1)}" y="${byy.toFixed(1)}" width="${bw}" height="${bh}" rx="3" fill="#ffffff" stroke="${C.up}" stroke-width="1.1"/><text x="${(bx + bw / 2).toFixed(1)}" y="${(byy + 11.5).toFixed(1)}" text-anchor="middle" fill="${C.up}" font-size="10.5" font-weight="700">B</text></g>`;
+      out += `<g><title>B · ${esc(tt)} · ${esc(b.b_reason || '')}</title><rect x="${bx.toFixed(1)}" y="${byy.toFixed(1)}" width="${bw}" height="${bh}" rx="3" fill="#ffffff" stroke="${C.up}" stroke-width="1.1"/><text x="${(bx + bw / 2).toFixed(1)}" y="${(byy + 11.5).toFixed(1)}" text-anchor="middle" fill="${C.up}" font-size="10.5" font-weight="700">B</text></g>`;
     }
     if (b.s) {
       const bx = Math.max(L, Math.min(W - R - bw, x - bw / 2));
       const byy = Math.max(T, Math.min(T + PE - bh + 4, y(b.high) - 4 - bh));
-      out += `<g><title>S · ${esc(b.date)} · ${esc(b.s_reason || '')}</title><rect x="${bx.toFixed(1)}" y="${byy.toFixed(1)}" width="${bw}" height="${bh}" rx="3" fill="#ffffff" stroke="${C.down}" stroke-width="1.1"/><text x="${(bx + bw / 2).toFixed(1)}" y="${(byy + 11.5).toFixed(1)}" text-anchor="middle" fill="${C.down}" font-size="10.5" font-weight="700">S</text></g>`;
+      out += `<g><title>S · ${esc(tt)} · ${esc(b.s_reason || '')}</title><rect x="${bx.toFixed(1)}" y="${byy.toFixed(1)}" width="${bw}" height="${bh}" rx="3" fill="#ffffff" stroke="${C.down}" stroke-width="1.1"/><text x="${(bx + bw / 2).toFixed(1)}" y="${(byy + 11.5).toFixed(1)}" text-anchor="middle" fill="${C.down}" font-size="10.5" font-weight="700">S</text></g>`;
     }
   });
   const lbl = [0, Math.floor((N - 1) / 4), Math.floor((N - 1) / 2), Math.floor((N - 1) * 3 / 4), N - 1];
   lbl.forEach((i) => {
     if (!bars[i]) return;
-    out += `<text x="${cx(i).toFixed(1)}" y="${AX}" text-anchor="${i === 0 ? 'start' : (i === N - 1 ? 'end' : 'middle')}" fill="${C.text}" font-size="11">${String(bars[i].date || '').slice(5)}</text>`;
+    out += `<text x="${cx(i).toFixed(1)}" y="${AX}" text-anchor="${i === 0 ? 'start' : (i === N - 1 ? 'end' : 'middle')}" fill="${C.text}" font-size="11">${esc(axisLabel(bars[i]))}</text>`;
   });
   out += `<line class="chart-cross" data-dcross="v" x1="0" y1="${T}" x2="0" y2="${VT + VH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`;
   out += `<line class="chart-cross" data-dcross="h" x1="${L}" y1="0" x2="${W - R}" y2="0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>`;
@@ -1803,12 +1889,14 @@ function drawStockDaily(d) {
     if (ch) { ch.setAttribute('y1', y(b.close).toFixed(1)); ch.setAttribute('y2', y(b.close).toFixed(1)); ch.setAttribute('opacity', '1'); }
     if (cd) { cd.setAttribute('cx', cx(i).toFixed(1)); cd.setAttribute('cy', y(b.close).toFixed(1)); cd.setAttribute('fill', col); cd.setAttribute('opacity', '1'); }
     if (!tip) return;
-    let html = `<div class="ct-time">${esc(b.date)}${b.temp ? ' · 实时' : ''}</div>`
+    const tt = tipTitle(b);
+    let html = `<div class="ct-time">${esc(tt)}</div>`
       + `<div class="ct-row"><span>开盘</span><b>${Number(b.open).toFixed(2)}</b></div>`
       + `<div class="ct-row"><span>最高</span><b class="up">${Number(b.high).toFixed(2)}</b></div>`
       + `<div class="ct-row"><span>最低</span><b class="down">${Number(b.low).toFixed(2)}</b></div>`
       + `<div class="ct-row"><span>收盘</span><b class="${pct >= 0 ? 'up' : 'down'}">${Number(b.close).toFixed(2)} <small>${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</small></b></div>`
       + `<div class="ct-row"><span>成交量</span><b>${fmtHands(b.volume)}</b></div>`;
+    if (opts.showMid && b.mid != null) html += `<div class="ct-row"><span>BOLL中轨</span><b>${Number(b.mid).toFixed(2)}</b></div>`;
     if (b.b) html += `<div class="ct-ev ct-ev-b"><b>B 买点</b><span>${esc(b.b_reason || '')}</span></div>`;
     if (b.s) html += `<div class="ct-ev ct-ev-s"><b>S 卖点</b><span>${esc(b.s_reason || '')}</span></div>`;
     tip.innerHTML = html;
@@ -1816,6 +1904,36 @@ function drawStockDaily(d) {
     placeChartTip(tip, svg.closest('.chart-wrap'), ev.clientX, ev.clientY);
   };
   svg.onmouseleave = hide;
+}
+function drawStockKlineBoard() {
+  const svg = document.getElementById('stockDailySvg');
+  if (!svg) return;
+  svg.setAttribute('viewBox', '0 0 720 340');
+  if (state.stockKlineLoading) {
+    svg.innerHTML = '<text x="360" y="170" text-anchor="middle" fill="#94a3b8" font-size="13">加载分钟 K 线…</text>';
+    return;
+  }
+  if (state.stockKlineError) {
+    svg.innerHTML = `<text x="360" y="160" text-anchor="middle" fill="#94a3b8" font-size="13">分钟 K 线加载失败</text><text x="360" y="184" text-anchor="middle" fill="#94a3b8" font-size="11">${esc(String(state.stockKlineError).slice(0, 46))}</text>`;
+    return;
+  }
+  const k = state.stockKline;
+  if (!k || k.symbol !== state.stockSymbol || k.period !== state.stockKPeriod || k.algo !== state.stockKAlgo) {
+    svg.innerHTML = '<text x="360" y="170" text-anchor="middle" fill="#94a3b8" font-size="13">暂无分钟 K 线数据</text>';
+    return;
+  }
+  drawKlineBars('stockDailySvg', k.bars || [], {
+    empty: '暂无分钟 K 线数据',
+    maxBars: STOCK_K_MAX_BARS,
+    axisLabel: (b) => String(b.label || ''),
+    tipTitle: (b) => String(b.label || ''),
+    showMid: true,
+  });
+}
+function stockKlineHint() {
+  const k = state.stockKline;
+  if (!k || state.stockKlineLoading || state.stockKlineError || k.symbol !== state.stockSymbol || k.period !== state.stockKPeriod || k.algo !== state.stockKAlgo) return '';
+  return `<div class="stock-k-legend"><span class="bs-tag bs-b">B</span><span class="sub">${Number(k.bs_b_count || 0)} 个</span><span class="bs-tag bs-s">S</span><span class="sub">${Number(k.bs_s_count || 0)} 个</span><span class="sub">· ${esc(k.legend || '')} · 更新于 ${esc(k.updated_at || '')}</span></div>`;
 }
 
 // ── B/S 实时监控页 ──
@@ -2295,6 +2413,22 @@ async function runFocusRefresh(auto) {
       if (d.new_events && d.new_events.length) onFocusNewEvents(d);
       const sess = state.focusSession || {};
       state.focusNextAt = (state.focusIv && sess.allowed) ? Date.now() + state.focusIv * 1000 : 0;
+      if ((state.focusKPeriod || 'min') !== 'min') {
+        const kSym = focusSelected();
+        if (kSym) {
+          try {
+            const k = await fetchKlineData(kSym, state.focusKPeriod, state.focusKAlgo);
+            if (focusSelected() === kSym) {
+              state.focusKline = k;
+              state.focusKlineError = '';
+              state.focusKlineLoading = false;
+            }
+          } catch (e) {
+            state.focusKlineError = e.message || '分钟 K 线加载失败';
+            state.focusKlineLoading = false;
+          }
+        }
+      }
     } else {
       const msg = (d && (d.error || d.message)) || '刷新失败';
       state.focusError = msg;
@@ -2393,8 +2527,11 @@ function selectFocusStock(sym) {
     renderFocus();
   }
   state.focusSettings = { ...(state.focusSettings || {}), selected: sym };
+  state.focusKline = null;
+  state.focusKlineError = '';
   if (focusTabActive()) renderFocus();
   api('/api/focus/settings', { method: 'POST', body: JSON.stringify({ select: sym }) }).catch(() => {});
+  if ((state.focusKPeriod || 'min') !== 'min' && focusTabActive()) loadFocusKline();
 }
 async function clearFocus() {
   try {
@@ -2511,6 +2648,64 @@ function focusWatchListHTML() {
       <div class="focus-watch-grid">${cards}</div>
     </div>`;
 }
+function focusKlineMatch() {
+  const k = state.focusKline;
+  if (!k) return null;
+  if (k.symbol !== focusSelected() || k.period !== state.focusKPeriod || k.algo !== state.focusKAlgo) return null;
+  return k;
+}
+function focusKlineHint() {
+  const k = focusKlineMatch();
+  if (!k || state.focusKlineLoading || state.focusKlineError) return '';
+  return `<div class="stock-k-legend"><span class="bs-tag bs-b">B</span><span class="sub">${Number(k.bs_b_count || 0)} 个</span><span class="bs-tag bs-s">S</span><span class="sub">${Number(k.bs_s_count || 0)} 个</span><span class="sub">· ${esc(k.legend || '')} · 更新于 ${esc(k.updated_at || '')}</span></div>`;
+}
+function drawFocusKlineBoard() {
+  const svg = document.getElementById('focusMinuteSvg');
+  if (!svg) return;
+  svg.setAttribute('viewBox', '0 0 720 340');
+  if (state.focusKlineLoading) {
+    svg.innerHTML = '<text x="360" y="170" text-anchor="middle" fill="#94a3b8" font-size="13">加载分钟 K 线…</text>';
+    return;
+  }
+  if (state.focusKlineError) {
+    svg.innerHTML = `<text x="360" y="160" text-anchor="middle" fill="#94a3b8" font-size="13">分钟 K 线加载失败</text><text x="360" y="184" text-anchor="middle" fill="#94a3b8" font-size="11">${esc(String(state.focusKlineError).slice(0, 46))}</text>`;
+    return;
+  }
+  const k = focusKlineMatch();
+  if (!k) {
+    svg.innerHTML = '<text x="360" y="170" text-anchor="middle" fill="#94a3b8" font-size="13">暂无分钟 K 线数据</text>';
+    return;
+  }
+  drawKlineBars('focusMinuteSvg', k.bars || [], {
+    empty: '暂无分钟 K 线数据',
+    maxBars: STOCK_K_MAX_BARS,
+    axisLabel: (b) => String(b.label || ''),
+    tipTitle: (b) => String(b.label || ''),
+    showMid: true,
+  });
+}
+async function loadFocusKline() {
+  if ((state.focusKPeriod || 'min') === 'min') return;
+  const sym = focusSelected();
+  if (!sym) return;
+  const seq = ++state.focusKlineSeq;
+  const per = state.focusKPeriod, algo = state.focusKAlgo;
+  state.focusKlineLoading = true;
+  state.focusKlineError = '';
+  if (focusTabActive()) renderFocus();
+  try {
+    const d = await fetchKlineData(sym, per, algo);
+    if (seq !== state.focusKlineSeq) return;
+    if (focusSelected() !== sym || state.focusKPeriod !== per || state.focusKAlgo !== algo) return;
+    state.focusKline = d;
+    state.focusKlineLoading = false;
+  } catch (e) {
+    if (seq !== state.focusKlineSeq) return;
+    state.focusKlineLoading = false;
+    state.focusKlineError = e.message || '分钟 K 线加载失败';
+  }
+  if (focusTabActive()) renderFocus();
+}
 function renderFocus() {
   const view = $('#view');
   if (!view) return;
@@ -2582,10 +2777,26 @@ function renderFocus() {
     const ent = focusStockEntry(selected);
     return ent && ent.ok ? ent.detail : null;
   })();
-  if (detailNow) drawStockMinute(detailNow, 'focusMinuteSvg', 'focusMinuteRead');
+  if (detailNow) {
+    if ((state.focusKPeriod || 'min') === 'min') {
+      const svgEl = document.getElementById('focusMinuteSvg');
+      if (svgEl) svgEl.setAttribute('viewBox', '0 0 720 300');
+      drawStockMinute(detailNow, 'focusMinuteSvg', 'focusMinuteRead');
+    } else {
+      drawFocusKlineBoard();
+    }
+  }
   updateFocusAutoUI();
 }
 function focusDetailHTML(d, settings) {
+  const fkPeriod = state.focusKPeriod || 'min';
+  const fkAlgo = state.focusKAlgo || 'tdx';
+  const fkIsMin = fkPeriod !== 'min';
+  const fkLabel = STOCK_K_MIN_LABELS[fkPeriod] || '';
+  const fkTitle = fkIsMin ? `${fkLabel} K 线 · BOLL(20,2) 与 B/S 点` : '实时分时与 B/S 触发';
+  const fkSub = fkIsMin
+    ? `${fkAlgo === 'tdx' ? '通达信公式①（与副图买卖点一致）' : '统一四公式'} · 最近 ${STOCK_K_MAX_BARS} 根`
+    : '蓝线分时价 / 黄线均价 / 虚线昨收 · 红 B 买点标在下方，绿 S 卖点标在上方';
   const q = d.quote || {};
   const cls = signClass(q.change_rate);
   const evs = d.events || [];
@@ -2655,11 +2866,14 @@ function focusDetailHTML(d, settings) {
     <div class="focus-row2">
       <div class="card stock-chart-card focus-chart-card">
         <div class="card-head" style="padding-bottom:4px">
-          <div class="card-title">实时分时与 B/S 触发 <span class="sub">蓝线分时价 / 黄线均价 / 虚线昨收 · 红 B 买点标在下方，绿 S 卖点标在上方</span></div>
-          <span class="sub" id="focusMinuteRead">移动鼠标查看某一分钟</span>
+          <div class="card-title">${fkTitle} <span class="sub">${fkSub}</span></div>
+          <div class="stock-k-tools">
+            <div class="chips" style="margin:0">${[{ key: 'min', label: '分时' }].concat(STOCK_K_PERIODS.filter((x) => x.key !== 'day')).map((x) => `<button class="chip ${fkPeriod === x.key ? 'active' : ''}" data-action="focus-kperiod" data-period="${x.key}">${esc(x.label)}</button>`).join('')}</div>
+            ${fkIsMin ? `<div class="chips" style="margin:0"><button class="chip ${fkAlgo === 'tdx' ? 'active' : ''}" data-action="focus-kalgo" data-algo="tdx" title="与通达信「买卖点」副图一致：B = BOLLB 上穿 WIDTH；S = BOLLB 从 1 上方回落带内">通达信公式①</button><button class="chip ${fkAlgo === 'unified' ? 'active' : ''}" data-action="focus-kalgo" data-algo="unified" title="四套公式合并后的统一 B/S 规则">统一四公式</button></div>` : ''}
+          </div>
         </div>
-        <div class="card-body"><svg id="focusMinuteSvg" class="stock-svg" viewBox="0 0 720 300" role="img" aria-label="重点监控分时走势与 B/S 触发点"></svg></div>
-        <div class="card-body focus-chart-note"><span class="sub">每分钟按四套通达信公式统一回算，触发后标记固定在对应价位并保留；同一方向在出现反向信号前不重复标记。悬停 B/S 标记可看时间、价位与命中原因。</span></div>
+        <div class="card-body"><div class="chart-wrap"><svg id="focusMinuteSvg" class="stock-svg" viewBox="0 0 720 300" role="img" aria-label="重点监控走势与 B/S 触发点"></svg></div>${fkIsMin ? focusKlineHint() : ''}</div>
+        <div class="card-body focus-chart-note"><span class="sub" id="focusMinuteRead">${fkIsMin ? '悬停 K 线查看该周期的开高低收、涨跌幅与 B/S 原因' : '移动鼠标查看某一分钟'}</span> <span class="sub">${fkIsMin ? '分钟 K 线按所选口径计算 B/S，仅作参考。' : '每分钟按四套通达信公式统一回算，触发后标记固定在对应价位并保留；同一方向在出现反向信号前不重复标记。悬停 B/S 标记可看时间、价位与命中原因。'}</span></div>
       </div>
       <div class="focus-side">
         <div class="card">
@@ -3721,6 +3935,9 @@ async function handleAction(action, el) {
         state.stockError = '';
         state.stockSuggestions = [];
         state.stockNextAt = 0;
+        state.stockKline = null;
+        state.stockKlineError = '';
+        state.stockKlineLoading = false;
       }
       state.stockSymbol = sym;
       await navigate('stock');
@@ -3744,6 +3961,28 @@ async function handleAction(action, el) {
       const r = parseInt(el.dataset.range || '60', 10);
       state.stockKRange = r === 120 ? 120 : 60;
       renderStock();
+      break;
+    }
+    case 'stock-kperiod': {
+      const p = el.dataset.period || 'day';
+      state.stockKPeriod = STOCK_K_PERIODS.some((x) => x.key === p) ? p : 'day';
+      state.stockKlineError = '';
+      if (state.stockKPeriod === 'day') {
+        state.stockKline = null;
+        renderStock();
+      } else {
+        state.stockKline = null;
+        await loadStockKline();
+      }
+      break;
+    }
+    case 'stock-kalgo': {
+      const a = el.dataset.algo === 'unified' ? 'unified' : 'tdx';
+      if (state.stockKAlgo === a) break;
+      state.stockKAlgo = a;
+      state.stockKline = null;
+      if ((state.stockKPeriod || 'day') !== 'day') await loadStockKline();
+      else renderStock();
       break;
     }
     case 'bsmon-tab': {
@@ -3770,6 +4009,28 @@ async function handleAction(action, el) {
     }
     case 'focus-refresh': {
       await runFocusRefresh(false);
+      break;
+    }
+    case 'focus-kperiod': {
+      const p = el.dataset.period || 'min';
+      state.focusKPeriod = (p === 'min' || ['m5', 'm15', 'm30', 'm60'].includes(p)) ? p : 'min';
+      state.focusKlineError = '';
+      if (state.focusKPeriod === 'min') {
+        state.focusKline = null;
+        renderFocus();
+      } else {
+        state.focusKline = null;
+        await loadFocusKline();
+      }
+      break;
+    }
+    case 'focus-kalgo': {
+      const a = el.dataset.algo === 'unified' ? 'unified' : 'tdx';
+      if (state.focusKAlgo === a) break;
+      state.focusKAlgo = a;
+      state.focusKline = null;
+      if ((state.focusKPeriod || 'min') !== 'min') await loadFocusKline();
+      else renderFocus();
       break;
     }
     case 'focus-set': {

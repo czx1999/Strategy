@@ -1114,3 +1114,13 @@ table.data tbody tr.new-row td:first-child { box-shadow: inset 3px 0 0 #3b82f6; 
   .ev-zones, .bsmon-today-zones { grid-template-columns: 1fr; }
 }
 
+
+/* ── 个股走势 / 重点监控：分钟 K 线周期与口径切换 ── */
+.stock-k-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.stock-k-tools .chips { flex-wrap: wrap; }
+.stock-k-legend {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  padding: 6px 4px 2px; font-size: 11.5px; line-height: 1.6;
+}
+.stock-k-legend .bs-tag { margin: 0; }
+.stock-k-legend .sub { font-size: 11.5px; }

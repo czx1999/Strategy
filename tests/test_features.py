@@ -934,3 +934,63 @@ def test_risk_banner_present():
     assert "不构成任何投资建议" in html
     css = (Path(__file__).resolve().parents[1] / "sequoia_x" / "app" / "web" / "style.css").read_text(encoding="utf-8")
     assert ".risk-banner" in css and ".risk-main" in css
+
+
+def test_minute_kline_parse_and_bs(monkeypatch):
+    """分钟 K 线：解析、公式①与统一四公式的 B/S 标注、非法周期回退。"""
+    import numpy as np
+
+    from sequoia_x.app import bs_points, stock_detail
+
+    parsed = stock_detail._parse_mkline_rows(
+        [
+            ["202612311435", "11.11", "11.09", "11.11", "11.07", "5049.00", {}, "17.71"],
+            ["bad", "1", "1", "1", "1", "1"],
+            ["202612311430", "11.12", "11.11", "11.13", "11.10", "3694.00", {}, "12.96"],
+        ]
+    )
+    assert len(parsed) == 2
+    assert parsed[0]["label"] == "12-31 14:35" and parsed[0]["date"] == "2026-12-31"
+    assert parsed[0]["open"] == 11.11 and parsed[0]["close"] == 11.09
+    assert parsed[0]["high"] == 11.11 and parsed[0]["low"] == 11.07
+    assert parsed[0]["volume"] == 504900.0
+
+    rng = np.random.default_rng(3)
+    closes = np.round(10 + np.cumsum(rng.normal(0, 0.08, 140)), 3)
+    bars = []
+    for i, c in enumerate(closes):
+        o = float(closes[i - 1] if i else c)
+        bars.append(
+            {
+                "date": "2026-12-31",
+                "hhmm": f"{9 + i // 60:02d}:{i % 60:02d}",
+                "label": f"12-31 {9 + i // 60:02d}:{i % 60:02d}",
+                "open": o,
+                "close": float(c),
+                "high": float(max(o, c) + 0.02),
+                "low": float(min(o, c) - 0.02),
+                "volume": 100000.0 + i,
+            }
+        )
+    monkeypatch.setattr(stock_detail, "_fetch_minute_kline", lambda symbol, period, count=320: bars)
+    monkeypatch.setattr(stock_detail, "_stock_names", lambda: {"002735": "王子新材"})
+    stock_detail.clear_kline_cache()
+    series = bs_points.evaluate_series(closes, [b["volume"] for b in bars])
+
+    tdx = stock_detail.get_kline_detail("002735", period="m5", algo="tdx")
+    assert tdx["symbol"] == "002735" and tdx["name"] == "王子新材"
+    assert tdx["period"] == "m5" and tdx["algo"] == "tdx" and tdx["count"] == len(bars)
+    assert [b["b"] for b in tdx["bars"]] == [bool(x) for x in series["cross_bw"]]
+    assert [b["s"] for b in tdx["bars"]] == [bool(x) for x in series["s1"]]
+    assert tdx["bs_b_count"] == int(series["cross_bw"].sum())
+    assert tdx["bs_s_count"] == int(series["s1"].sum())
+    assert all("BOLLB" in b["b_reason"] for b in tdx["bars"] if b["b"])
+    assert "mid" in tdx["bars"][-1] and "top" in tdx["bars"][-1] and "bottom" in tdx["bars"][-1]
+
+    unified = stock_detail.get_kline_detail("002735", period="m15x", algo="unified")
+    assert unified["period"] == "m5" and unified["algo"] == "unified"
+    assert [b["b"] for b in unified["bars"]] == [bool(x) for x in series["unified_b"]]
+    assert [b["s"] for b in unified["bars"]] == [bool(x) for x in series["unified_s"]]
+
+    with pytest.raises(stock_detail.StockLookupError):
+        stock_detail.get_kline_detail("完全不存在", period="m5")

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import time
@@ -27,6 +28,19 @@ _HEADERS = {
 _DAILY_BARS = 120
 _CACHE_TTL = 1.2  # 秒；分时详情同一股票短时间重复打开时复用（配合个股走势 3 秒自动刷新）
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_MIN_KLINE_URLS = (
+    "https://web.ifzq.gtimg.cn/appstock/app/kline/mkline?param={code},{period},,{count}",
+    "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param={code},{period},,{count}",
+)
+MIN_KLINE_PERIODS: dict[str, str] = {
+    "m5": "5 分钟",
+    "m15": "15 分钟",
+    "m30": "30 分钟",
+    "m60": "60 分钟",
+}
+_KLINE_BARS = 320
+_KLINE_CACHE_TTL = 2.0
+_KLINE_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 
 
 class StockLookupError(ValueError):
@@ -376,3 +390,166 @@ def get_stock_detail(query: str, db_path: str | None = None) -> dict[str, Any]:
         for k in sorted(_CACHE, key=lambda x: _CACHE[x][0])[:-16]:
             _CACHE.pop(k, None)
     return result
+
+
+# ── 分钟 K 线（5/15/30/60 分钟）与 B/S 标注 ──
+
+
+def clear_kline_cache() -> None:
+    _KLINE_CACHE.clear()
+
+
+def _parse_mkline_rows(rows: Any) -> list[dict[str, Any]]:
+    """解析腾讯分钟 K 线行 [YYYYMMDDHHMM, open, close, high, low, volume(手), ...]。"""
+    bars: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        ts = str(row[0] or "").strip()
+        if len(ts) < 12 or not ts[:12].isdigit():
+            continue
+        try:
+            o = float(row[1])
+            c = float(row[2])
+            h = float(row[3])
+            l = float(row[4])
+            vol = float(row[5])
+        except (TypeError, ValueError):
+            continue
+        if min(o, c, h, l) <= 0:
+            continue
+        h = max(h, o, c)
+        l = min(l, o, c)
+        bars.append(
+            {
+                "date": f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}",
+                "hhmm": f"{ts[8:10]}:{ts[10:12]}",
+                "label": f"{ts[4:6]}-{ts[6:8]} {ts[8:10]}:{ts[10:12]}",
+                "open": round(o, 3),
+                "close": round(c, 3),
+                "high": round(h, 3),
+                "low": round(l, 3),
+                "volume": max(0.0, vol * 100.0),  # 手 → 股（与日线口径一致）
+            }
+        )
+    return bars
+
+
+def _fetch_minute_kline(symbol: str, period: str, count: int = _KLINE_BARS) -> list[dict[str, Any]]:
+    code = market_code(symbol)
+    last_err: Exception | None = None
+    payload: Any = None
+    for url in _MIN_KLINE_URLS:
+        for _attempt in range(2):
+            try:
+                r = requests.get(
+                    url.format(code=code, period=period, count=count), headers=_HEADERS, timeout=7
+                )
+                r.raise_for_status()
+                payload = r.json()
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                time.sleep(0.2)
+        else:
+            continue
+        break
+    if payload is None:
+        raise RuntimeError(f"实时行情获取失败：{type(last_err).__name__}: {last_err}")
+    node = ((payload.get("data") or {}).get(code) or {})
+    rows = node.get(period)
+    if not rows and isinstance(node.get("data"), list):
+        rows = node["data"]
+    bars = _parse_mkline_rows(rows)
+    if not bars:
+        raise RuntimeError("分钟 K 线暂无数据（可能停牌或接口暂不可用）")
+    return bars
+
+
+_TDX_BUY_REASON = "公式① BOLLB 上穿 WIDTH"
+_TDX_SELL_REASON = "公式① BOLLB 从 1 上方回落带内"
+
+
+def get_kline_detail(
+    query: str,
+    period: str = "m5",
+    algo: str = "tdx",
+    count: int = _KLINE_BARS,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    """分钟 K 线 + BOLL + B/S 标注。
+
+    algo='tdx'：与通达信副图「买卖点」一致的公式①（B=CROSS(BOLLB,WIDTH)，S=昨 BOLLB>1 且今<1）；
+    algo='unified'：统一四公式（与盘中预选/日 K 同口径）。
+    """
+    sym, sug = resolve_symbol(query)
+    if sym is None:
+        raise StockLookupError("匹配到多只股票，请从候选中选择", sug)
+    period_key = str(period or "m5").lower()
+    if period_key not in MIN_KLINE_PERIODS:
+        period_key = "m5"
+    algo_key = "unified" if str(algo or "").lower() in ("unified", "all", "4") else "tdx"
+    now = time.time()
+    cached = _KLINE_CACHE.get((sym, period_key))
+    if cached and now - cached[0] <= _KLINE_CACHE_TTL:
+        bars = cached[1]
+    else:
+        bars = _fetch_minute_kline(sym, period_key, count)
+        _KLINE_CACHE[(sym, period_key)] = (now, bars)
+
+    closes = [b["close"] for b in bars]
+    volumes = [b["volume"] for b in bars]
+    series = bs_points.evaluate_series(closes, volumes) if len(bars) >= bs_points._MIN_BARS else None
+    out: list[dict[str, Any]] = []
+    n_b = 0
+    n_s = 0
+    for i, b in enumerate(bars):
+        item = dict(b)
+        b_flag = False
+        s_flag = False
+        b_reason = ""
+        s_reason = ""
+        if series is not None:
+            for key, src in (("mid", "mid"), ("top", "top"), ("bottom", "bottom")):
+                val = float(series[src][i])
+                item[key] = round(val, 3) if math.isfinite(val) else None
+            if algo_key == "tdx":
+                b_flag = bool(series["cross_bw"][i])
+                s_flag = bool(series["s1"][i])
+                b_reason = _TDX_BUY_REASON if b_flag else ""
+                s_reason = _TDX_SELL_REASON if s_flag else ""
+            else:
+                sig = bs_points.signal_at(series, i)
+                b_flag = bool(sig["b"])
+                s_flag = bool(sig["s"])
+                b_reason = sig.get("b_reason", "")
+                s_reason = sig.get("s_reason", "")
+        item["b"] = b_flag
+        item["s"] = s_flag
+        item["b_reason"] = b_reason
+        item["s_reason"] = s_reason
+        if b_flag:
+            n_b += 1
+        if s_flag:
+            n_s += 1
+        out.append(item)
+    name = _stock_names().get(sym, "")
+    legend = (
+        "通达信公式①（与副图买卖点一致）：B = BOLLB 上穿 WIDTH；S = BOLLB 从 1 上方回落带内"
+        if algo_key == "tdx"
+        else bs_points.LEGEND
+    )
+    return {
+        "symbol": sym,
+        "name": name,
+        "period": period_key,
+        "period_label": MIN_KLINE_PERIODS[period_key],
+        "algo": algo_key,
+        "algo_label": "通达信公式①" if algo_key == "tdx" else "统一四公式",
+        "bars": out,
+        "count": len(out),
+        "bs_b_count": n_b,
+        "bs_s_count": n_s,
+        "legend": legend,
+        "updated_at": datetime.now().strftime("%H:%M:%S"),
+    }
